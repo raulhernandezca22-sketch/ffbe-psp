@@ -1,0 +1,16 @@
+# compilados
+*.o
+*.elf
+EBOOT.PBP
+PARAM.SFO
+__pycache__/
+*.pyc
+# datos del juego: nunca van al repositorio
+FFBEBATTLE/
+FFBEPSP/
+*.iso
+*.cpk
+*.pak
+*.fmv
+save*.dat
+slot*.dat

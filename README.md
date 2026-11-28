@@ -1,0 +1,126 @@
+# FFBE PSP
+
+**Final Fantasy Brave Exvius para PSP**: un *demake* hecho por fans de la versión offline del juego
+([Elvlin/exvius-offline](https://github.com/Elvlin/exvius-offline)), lo más fiel posible al original, para la
+PSP-2000 / 3000 / Go con firmware personalizado y para PPSSPP.
+
+> **English:** a fan-made PSP demake of Final Fantasy Brave Exvius, based on the offline server project
+> exvius-offline. The game is in English; the docs are in Spanish. This repository holds **code and tools
+> only**: you build the game data from your own copy of exvius-offline with `tools/build_all.py`
+> (see [docs/COMO_CONSTRUIR.md](docs/COMO_CONSTRUIR.md)). Bug reports and feedback are welcome in *Issues*.
+
+**Estado:** beta (noviembre de 2026). Funciona en PPSSPP y en una PSP-3000 real con ARK-4.
+
+---
+
+## Qué trae
+
+- **Historia completa**: mundos, regiones, mazmorras y misiones con sus oleadas reales, escenas de historia,
+  pueblos con sus eventos, exploraciones y los videos de la historia.
+- **Batalla** por turnos como la del original: cadenas, Limit Bursts (con sus videos), espers e invocaciones (con
+  sus videos), rupturas, estados, IA de los monstruos, guiones de los jefes, AUTO y Auto Limit Burst.
+- **Unidades**: equipo, materia, mejorar, despertar, convertir, vender, confianza (TMR/STMR), Vision Cards.
+- **Invocaciones** (estandartes del repo), tiendas, tiendas de intercambio, fabricación, expediciones, Vórtice
+  dimensional, Clash of Wills, misiones secundarias, retos, premios diarios, buzón.
+- **Guides** (la Library del juego), **Help** (los 64 tutoriales con imágenes del original) y una guía de
+  «lo que sigue» en la historia.
+- **Options** como las del original (sonido, diálogos con Auto / Skip, efectos de exploración y de batalla…) y
+  **Save Data** con 3 ranuras, la copia anterior y partida nueva.
+
+Lo que en el original dependía de la pantalla táctil o del servidor está adaptado a los botones de la PSP o no
+está (ver [Limitaciones](#limitaciones)).
+
+## Qué necesitas
+
+| | |
+|---|---|
+| Consola | PSP-2000, 3000 o Go con firmware personalizado (**ARK-4** recomendado; PRO / LME también). La PSP-1000 no tiene memoria suficiente. O **PPSSPP** reciente en PC o Android (probado con la 1.20). |
+| Memoria | Memory Stick de **16 GB o más** (FAT32). Los datos ocupan ~3.5 GB, más ~6 GB opcionales de efectos de pelea. |
+| PC | Para armar los datos: Python 3.10+ con Pillow y numpy, `git`, `curl`, `ffmpeg` y ~30 GB libres. |
+
+## Instalación rápida
+
+1. Descarga el `EBOOT.PBP` de la página de [Releases](../../releases).
+2. Arma los datos del juego en tu PC con tu copia de exvius-offline (una sola vez, tarda unas horas):
+   ```
+   git clone https://github.com/Elvlin/exvius-offline REPO
+   python3 tools/build_all.py REPO FFBEBATTLE
+   ```
+3. Copia a la Memory Stick:
+   ```
+   ms0:/PSP/GAME/FFBEBATTLE/EBOOT.PBP
+   ms0:/PSP/GAME/FFBEBATTLE/...        (todo lo que sacó build_all.py, menos fx/)
+   ms0:/FFBEPSP/fx/                    (opcional: los efectos de pelea)
+   ```
+4. En la PSP: Juego → Memory Stick → **FFBE PSP**.
+
+La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
+[docs/INSTALACION.md](docs/INSTALACION.md).
+
+## Recomendaciones
+
+- **ARK-4** al día. El juego ya pide la CPU a 333 MHz al arrancar; si tu CFW tiene la velocidad forzada para
+  los homebrew, ponla en *Default* o en 333/166.
+- Sin plugins de pantalla o de trucos activos la primera vez que lo pruebes.
+- Una Memory Stick rápida (o un adaptador microSD de buena marca) acorta las cargas.
+- Si quieres que vaya más fluido: *Options → Exploration Options → Background Effects* y
+  *Battle Effect Options → Battle Effects* en OFF.
+- En PPSSPP: backend Vulkan u OpenGL, resolución interna 2× o más, y *Fast memory* activado.
+
+## Controles
+
+| Dónde | Botones |
+|---|---|
+| Menús | Cruceta o stick: moverse (mantener repite) · ✕ aceptar · ○ volver · L / R cambiar de página o pestaña |
+| Batalla | ↑↓ elegir unidad · ✕ atacar · ○ defender · △ habilidades · L objetos · □ Limit Burst · R cadena (los que faltan atacan escalonados) · ←→ objetivo · START terminar la vuelta · SELECT AUTO · L + SELECT huir |
+| Mapas | Cruceta o stick: caminar · ✕ hablar / revisar · en exploraciones L + R + START: rendirse |
+| Escenas | ✕ siguiente mensaje · START saltar la escena (si *Skip* está en ON) |
+| Tutoriales | ←→ página · ↑↓ desplazar · ✕ siguiente · ○ cerrar |
+| Diagnóstico | L + R + SELECT: memoria en uso (para reportar fallas) |
+
+## Limitaciones
+
+- La pantalla es de 480 × 272 y horizontal: las pantallas del original (verticales) están reacomodadas, y lo que
+  se hacía tocando se hace con botones. Los tutoriales del juego muestran los gestos del teléfono.
+- Sin juego en línea: no hay amigos, arena, raids en línea ni compras; los lapis salen de premios y desafíos.
+- Faltan 7 videos de Limit Burst que el repo de exvius-offline no trae (5 solo de Japón y 2 de colaboraciones).
+- Los efectos de pelea (`fx/`) son opcionales y tardan ~13 horas en hornearse; sin ellos el juego funciona igual,
+  solo que sin las animaciones de las habilidades.
+- La PSP tiene 64 MB de memoria y una Memory Stick lenta: las primeras cargas de cada pantalla tardan un poco.
+
+Lo que se cambió por la PSP está marcado como «Forzado por la PSP» en el código y en
+[docs/ANALISIS.md](docs/ANALISIS.md).
+
+## Reportar fallas y opiniones
+
+Abre un *Issue* con la plantilla **Reporte de falla** o **Opinión / sugerencia**. Para una falla ayuda mucho:
+
+- Modelo de PSP y CFW (o versión de PPSSPP).
+- Qué pantalla o misión, y qué hiciste antes.
+- Una foto o captura.
+- Los números de arriba con **L + R + SELECT** en esa pantalla.
+- `log.txt` y `save.dat` de la carpeta del juego (`ms0:/PSP/GAME/FFBEBATTLE/`).
+
+## Para desarrolladores
+
+```
+psp/battle/   el juego (C, pspdev): make → EBOOT.PBP
+psp/src/      el motor (batalla, mapas, menús, video, sonido…)
+tools/        convertidores y build_all.py (Python)
+docs/         COMO_CONSTRUIR.md, INSTALACION.md, ANALISIS.md (cómo funciona el original y qué se hizo),
+              DESARROLLO.md (bitácora)
+tests/        pruebas de los convertidores
+```
+
+Compilar el EBOOT con Docker: `docker run --rm -v "${PWD}/psp:/src" -w /src/battle pspdev/pspdev make`.
+
+## Aviso
+
+Proyecto hecho por fans, sin fines de lucro y sin relación con Square Enix ni gumi. *Final Fantasy* y
+*Final Fantasy Brave Exvius* son marcas de Square Enix. Este repositorio **no** incluye nada del juego (sprites,
+música, videos, textos ni datos): cada quien los convierte de su propia copia. No subas los datos convertidos a
+este repositorio ni a los Issues.
+
+Gracias a [Elvlin/exvius-offline](https://github.com/Elvlin/exvius-offline), a
+[DaddyRaegen/ffbe_asset_dump](https://github.com/DaddyRaegen/ffbe_asset_dump) y al equipo de
+[pspdev](https://github.com/pspdev).
