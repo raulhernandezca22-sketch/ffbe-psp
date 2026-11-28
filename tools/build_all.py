@@ -282,7 +282,14 @@ def stage_interfaz(repo, work, out):
         if not os.path.exists(os.path.join(work, 'apk', inner)):
             apk.extract(inner, os.path.join(work, 'apk'))
     run(tool('build_ui.py'), flat(work, 'cpk_ui', ['native/*/sd/resources/*', 'native/*/sd/visioncard/*']), o('ui'))
-    run(tool('build_uifont.py'), os.path.join(work, 'apk', 'assets', 'font', 'FOT-SkipStd-E.otf'), o('ui/font.uif'), '9')
+    # la letra: M PLUS Rounded 1c Bold (libre, OFL), redondeada como la FOT-SkipStd-E del juego pero legible a 10 px
+    # en la pantalla de la PSP (ver build_uifont.py); con --borde y la del juego sale la de antes
+    mplus = os.path.join(work, 'MPLUSRounded1c-Bold.ttf')
+    if not os.path.exists(mplus):
+        subprocess.run(['curl', '-sfL', '-o', mplus,
+                        'https://raw.githubusercontent.com/google/fonts/main/ofl/mplusrounded1c/MPLUSRounded1c-Bold.ttf'],
+                       check=True)
+    run(tool('build_uifont.py'), mplus, o('ui/font.uif'), '10', '--sombra')
     run(tool('build_icons.py'), m, flat(work, 'cpk_items', ['native/*/sd/item/*', 'native/*/sd/visioncard/*']), o('ui'))
     run(tool('build_unit_icons.py'), flat(work, 'cpk_units', ['native/*/sd/unit/*']), o('ui'))
     run(tool('build_fonts.py'), os.path.join(work, 'apk', 'assets', 'cpk', 'common.cpk'), o('fonts'))

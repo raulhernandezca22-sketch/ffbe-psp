@@ -287,6 +287,7 @@ struct Actor {
     int pending;                         /* acción que empieza en `pending` cuadros */
     const SkillRecord *pending_skill;
     Actor *pending_target;
+    const SkillRecord *ready_skill;      /* habilidad elegida de antemano (□ en el menú): sale con ✕ o con R */
     /* al recibir golpes */
     int flash, shake, chain, last_hit, chain_pct;
     uint8_t chain_elem;                  /* elementos del golpe anterior de la cadena (DamageData::isElement) */
@@ -4815,7 +4816,7 @@ static void start_mission(int index) {
     }
     load_party();   /* estadísticas del nivel actual */
     heal_party();
-    for (int i = 0; i < PARTY; i++) g_party[i].last_wave = -1;   /* sin última acción en esta pelea */
+    for (int i = 0; i < PARTY; i++) { g_party[i].last_wave = -1; g_party[i].ready_skill = NULL; }   /* sin última acción en esta pelea */
     g_rm_battle = 0;
     morale_start(g_ms.missions[index].id);   /* MoraleBarManager::initMission */
     g_pd_turn_dmg = g_pd_max_dmg = g_pd_recv = g_pd_total_dmg = 0;
@@ -4992,7 +4993,8 @@ static void draw_panel(int selected) {
         render_text((int)x + 133 - render_text_width(num), (int)y + 18, color, num);
         char text[40];
         status_text(a, text, sizeof(text));
-        if (text[0] && g_status_disp) render_textf((int)x + 7, (int)y + 31, 0xffff80ff, "%.16s", text);   /* Unit Status Effect Display */
+        if (a->ready_skill) render_text_scaled((int)x + 7, (int)y + 31, 0xff60e0ff, a->ready_skill->name, 0.8f);   /* lista */
+        else if (text[0] && g_status_disp) render_textf((int)x + 7, (int)y + 31, 0xffff80ff, "%.16s", text);   /* Unit Status Effect Display */
     }
 }
 
@@ -6800,6 +6802,9 @@ static void draw_menu(const Actor *u) {
         render_rect(MENU_X - 2, MENU_Y + 4 * 41 + 22, 334, 12, 0xd0102040);
         render_text(MENU_X + 4, MENU_Y + 4 * 41 + 24, 0xff60e0ff, "Choose ally: up/down, X confirms");
     }
+    render_rect(0, 246, PANEL_X, 24, 0xb0000000);
+    render_text_scaled(6, 249, 0xffe0e0e0, "X use now   [] ready: X on the unit or R uses it", 0.8f);
+    render_text_scaled(6, 260, 0xffa0a0a0, "R with several units ready = chain   O back", 0.8f);
 }
 
 
@@ -13049,6 +13054,22 @@ int main(int argc, char *argv[]) {
                 if (g_menu_index < g_menu_scroll) g_menu_scroll = g_menu_index & ~1;
                 if (g_menu_index >= g_menu_scroll + MENU_CELLS) g_menu_scroll = (g_menu_index & ~1) - (MENU_CELLS - 2);
                 if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) g_menu = 0;
+                if ((pressed & PSP_CTRL_SQUARE) && menu_count(me)) {
+                    /* Como en el original (deslizar a la derecha y elegir: la ventana de la unidad queda con la
+                     * habilidad y sale al tocarla): □ la deja lista; ✕ sobre la unidad o R (cadena) la sueltan */
+                    const SkillRecord *k = branch(me, menu_entry(me, g_menu_index));
+                    if (!k || g_menu_index < menu_offset() || !usable(k) || skill_wait(me, k) || me->mc_left > 0 ||
+                        has_effect(inner(k), EF_SALVE) || (inner(k)->target == TARGET_ALLY && inner(k)->area == AREA_SINGLE))
+                        say("That one can't be readied");
+                    else if (me->mp < k->mp) say("Not enough MP");
+                    else {
+                        me->ready_skill = k;
+                        g_menu = 0;
+                        char t[64];
+                        snprintf(t, sizeof(t), "Ready: %.48s", k->name);
+                        say(t);
+                    }
+                }
                 if ((pressed & PSP_CTRL_CROSS) && menu_count(me)) {
                     const SkillRecord *k = branch(me, menu_entry(me, g_menu_index));
                     if (!k) g_menu_index = 0;
@@ -13135,6 +13156,11 @@ int main(int argc, char *argv[]) {
                   !me->berserk_t;
             if (g_phase == PH_PLAYER && target) {
                 if ((pressed & PSP_CTRL_CROSS) && can && me->mc_left > 0) say("Choose an ability for the multicast");
+                else if ((pressed & PSP_CTRL_CROSS) && can && me->ready_skill) {   /* la habilidad lista */
+                    const SkillRecord *k = me->ready_skill;
+                    me->ready_skill = NULL;
+                    if (actor_act(me, target, k, 0) || actor_act(me, target, NULL, 0)) me->acted = 1;
+                }
                 else if ((pressed & PSP_CTRL_CROSS) && can && actor_act(me, target, NULL, 0)) me->acted = 1;
                 else if ((pressed & PSP_CTRL_CROSS) && me->jump_ready && me->alive && !me->acted && !me->pending) {
                     me->hidden = 0;   /* 134: el jugador activa la caída */
@@ -13174,7 +13200,8 @@ int main(int argc, char *argv[]) {
 #else
                             u->pending = 1 + order++ * 6;
 #endif
-                            u->pending_skill = NULL;
+                            u->pending_skill = u->ready_skill;   /* la habilidad lista, o atacar */
+                            u->ready_skill = NULL;
                             u->pending_target = target;
                             u->acted = 1;
                         }

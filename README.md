@@ -72,7 +72,7 @@ La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
 | Dónde | Botones |
 |---|---|
 | Menús | Cruceta o stick: moverse (mantener repite) · ✕ aceptar · ○ volver · L / R cambiar de página o pestaña |
-| Batalla | ↑↓ elegir unidad · ✕ atacar · ○ defender · △ habilidades · L objetos · □ Limit Burst · R cadena (los que faltan atacan escalonados) · ←→ objetivo · START terminar la vuelta · SELECT AUTO · L + SELECT huir |
+| Batalla | ↑↓ elegir unidad · ✕ atacar (o usar su habilidad lista) · ○ defender · △ habilidades (✕ usar ya, □ dejarla lista) · L objetos · □ Limit Burst · R cadena: todos los que faltan actúan escalonados, cada uno con su habilidad lista o atacando · ←→ objetivo · START terminar la vuelta · SELECT AUTO · L + SELECT huir |
 | Mapas | Cruceta o stick: caminar · ✕ hablar / revisar · en exploraciones L + R + START: rendirse |
 | Escenas | ✕ siguiente mensaje · START saltar la escena (si *Skip* está en ON) |
 | Tutoriales | ←→ página · ↑↓ desplazar · ✕ siguiente · ○ cerrar |
@@ -120,6 +120,9 @@ Proyecto hecho por fans, sin fines de lucro y sin relación con Square Enix ni g
 *Final Fantasy Brave Exvius* son marcas de Square Enix. Este repositorio **no** incluye nada del juego (sprites,
 música, videos, textos ni datos): cada quien los convierte de su propia copia. No subas los datos convertidos a
 este repositorio ni a los Issues.
+
+La letra de los textos es [M PLUS Rounded 1c](https://github.com/google/fonts/tree/main/ofl/mplusrounded1c)
+(SIL Open Font License), elegida por parecerse a la del juego y leerse bien en la PSP.
 
 Gracias a [Elvlin/exvius-offline](https://github.com/Elvlin/exvius-offline), a
 [DaddyRaegen/ffbe_asset_dump](https://github.com/DaddyRaegen/ffbe_asset_dump) y al equipo de

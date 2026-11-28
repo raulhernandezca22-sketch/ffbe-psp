@@ -286,7 +286,8 @@ void render_cross(float x, float y, int size, uint32_t abgr) {
     sceGuDrawArray(GU_LINES, COLOR_VTYPE, 4, 0, v);
 }
 
-/* Fuente del juego (FOT-SkipStd-E, ui/font.uif de tools/build_uifont.py): letras de 16 × 16 con borde negro;
+/* Fuente de los textos (ui/font.uif de tools/build_uifont.py: M PLUS Rounded 1c Bold a 10 px con sombra, la que
+ * más se parece a la FOT-SkipStd-E del juego y se lee en la PSP; o la del juego con borde): letras de 16 × 16;
  * avance proporcional, salvo tras dos o más espacios seguidos, que llevan a la columna de 8 px que tendría la
  * fuente de 8 × 8 (así las columnas hechas con printf "%-20s" siguen alineadas). El texto va en UTF-8; lo que
  * no es Latin-1 sale como '?'. */
