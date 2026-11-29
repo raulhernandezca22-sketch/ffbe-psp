@@ -4,8 +4,8 @@
 ([Elvlin/exvius-offline](https://github.com/Elvlin/exvius-offline)), lo más fiel posible al original, para la
 PSP-2000 / 3000 / Go con firmware personalizado y para PPSSPP.
 
-> **English:** a fan-made PSP demake of Final Fantasy Brave Exvius, based on the offline server project
-> exvius-offline. The game is in English; the docs are in Spanish. This repository holds **code and tools
+> **English version:** [raulhernandezca22-sketch/ffbe-psp-en](https://github.com/raulhernandezca22-sketch/ffbe-psp-en).
+> A fan-made PSP demake of Final Fantasy Brave Exvius, based on the offline server project exvius-offline. This repository holds **code and tools
 > only**: you build the game data from your own copy of exvius-offline with `tools/build_all.py`
 > (see [docs/COMO_CONSTRUIR.md](docs/COMO_CONSTRUIR.md)). Bug reports and feedback are welcome in *Issues*.
 
@@ -60,7 +60,7 @@ La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
 ## Recomendaciones
 
 - **ARK-4** al día. El juego ya pide la CPU a 333 MHz al arrancar; si tu CFW tiene la velocidad forzada para
-  los homebrew, ponla en *Default* o en 333/166.
+  los homebrew, ponla en *Default* o en 333/166. No la subas más que eso.
 - Sin plugins de pantalla o de trucos activos la primera vez que lo pruebes.
 - Una Memory Stick rápida (o un adaptador microSD de buena marca) acorta las cargas.
 - Si quieres que vaya más fluido: *Options → Exploration Options → Background Effects* y

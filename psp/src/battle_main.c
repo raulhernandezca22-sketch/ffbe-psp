@@ -5421,7 +5421,7 @@ static void dbg_log(const char *fmt, ...) {
     fclose(f);
 }
 
-#ifdef TEST_MEMDBG
+#if defined(TEST_MEMDBG) || defined(BOOTLOG)   /* BOOTLOG: EBOOT de diagnóstico, apunta cada paso del arranque */
 #define MEMLOG(n) dbg_log("load %s", n)
 #else
 #define MEMLOG(n) ((void)0)
@@ -12500,6 +12500,7 @@ int main(int argc, char *argv[]) {
             }
     }
     progress_load(path);
+    MEMLOG("progress_load");
     {   /* partidas de antes del rango: el que dan las misiones superadas, con sus 100 lapis por rango */
         int up = rank_backfill();
         if (up > 0) {
@@ -12566,7 +12567,9 @@ int main(int argc, char *argv[]) {
     g_roster_list = malloc(sizeof(uint16_t) * (size_t)(battledata_unit_count() + 1));
     roster_list_refresh();
     load_party();
+    MEMLOG("load_party");
     if (have_missions && g_ms.dungeon_count) load_background_id(g_ms.dungeons[0].bg);
+    MEMLOG("background");
 
 #ifdef TEST_QR   /* prueba: misiones secundarias aceptadas para ver el Informe */
     quest_accept(1001001, 100100101);
@@ -12699,6 +12702,19 @@ int main(int argc, char *argv[]) {
     while (g_running) {
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
+#ifdef BOOTLOG
+        {   /* los primeros cuadros y cada cambio de pantalla */
+            static int frames, last_mode = -1, last_opts = -1;
+            if (frames < 3 || g_mode != last_mode || g_home_opts != last_opts) {
+                char t[48];
+                snprintf(t, sizeof(t), "frame %d mode %d opts %d tut %d", frames, g_mode, g_home_opts, tut_active());
+                MEMLOG(t);
+                last_mode = g_mode;
+                last_opts = g_home_opts;
+            }
+            frames++;
+        }
+#endif
         {   /* Forzado por la PSP: el original es táctil.  El stick analógico cuenta como la cruceta (con un
              * margen muerto), y en los menús la cruceta mantenida se repite (tras 18 cuadros, cada 5) */
             static unsigned stick;

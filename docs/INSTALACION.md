@@ -24,7 +24,7 @@ FFBEBATTLE/
   fx/                     (opcional, ~6 GB: efectos de las habilidades)
 ```
 
-Copia dentro el `EBOOT.PBP` del Release (o el que compilaste).
+Copia encima lo que trae el zip del Release (`EBOOT.PBP` y `ui/font.uif` van dentro de `FFBEBATTLE`), o tu EBOOT compilado.
 
 ## 3. Copiar a la PSP
 
@@ -52,7 +52,8 @@ Abre el juego en *Juego → Memory Stick → FFBE PSP*.
 ## 5. Ajustes de la PSP
 
 - **Velocidad de la CPU**: el juego pide 333 MHz al arrancar. Si en el menú de ARK forzaste otra velocidad para
-  los homebrew, déjala en *Default* o en 333/166.
+  los homebrew, déjala en *Default* o en 333/166. No la subas más que eso: si la PSP se apaga sola unos segundos
+  después de abrir el juego, lo primero es revisar la velocidad de la CPU y la batería.
 - Desactiva los plugins la primera vez que lo pruebes (pantalla, trucos, overclock automático).
 - *Options* dentro del juego: *Background Effects* y *Battle Effects* en OFF lo hacen más fluido.
 
@@ -67,6 +68,7 @@ Abre el juego en *Juego → Memory Stick → FFBE PSP*.
 | Qué pasa | Qué hacer |
 |---|---|
 | Error 80010002 o similar al abrirlo | Revisa que la ruta sea exactamente `ms0:/PSP/GAME/FFBEBATTLE/EBOOT.PBP`. El juego va como homebrew (no como ISO) en la PSP real. |
+| La PSP se apaga sola unos segundos después de abrirlo | Pon la CPU en *Default* o 333/166 en el menú de ARK, quita los plugins y carga la batería. Si sigue, usa el EBOOT de diagnóstico del Release (`diagnostico/EBOOT.PBP`): apunta en `log.txt` cada paso del arranque; mándalo en un Issue. |
 | Se cierra al arrancar o falta texto, iconos o música | Falta parte de la carpeta: vuelve a copiar `FFBEBATTLE` completa. |
 | *Guides* o *Help* vacíos | Faltan `library.dat` + `library/` o `tutorials.dat` + `tuto/`. |
 | Una pantalla no carga o se queda trabada | Mantén **L + R + SELECT** ahí, toma foto de los números de arriba y manda `log.txt` (de la carpeta del juego) en un Issue. |
