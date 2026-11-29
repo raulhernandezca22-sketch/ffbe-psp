@@ -127,3 +127,9 @@ La letra de los textos es [M PLUS Rounded 1c](https://github.com/google/fonts/tr
 Gracias a [Elvlin/exvius-offline](https://github.com/Elvlin/exvius-offline), a
 [DaddyRaegen/ffbe_asset_dump](https://github.com/DaddyRaegen/ffbe_asset_dump) y al equipo de
 [pspdev](https://github.com/pspdev).
+
+## Apoya al autor
+
+Este proyecto es gratuito y siempre lo será. Si te gusta mi trabajo en general y quieres apoyarme para seguir
+creando cosas, puedes hacerlo en [ko-fi.com/cabraman](https://ko-fi.com/cabraman). Es un apoyo personal y
+voluntario: no es un pago por este proyecto ni da acceso a nada extra.
