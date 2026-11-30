@@ -41,11 +41,17 @@ está (ver [Limitaciones](#limitaciones)).
 ## Instalación rápida
 
 1. Descarga el `EBOOT.PBP` de la página de [Releases](../../releases).
-2. Arma los datos del juego en tu PC con tu copia de exvius-offline (una sola vez, tarda unas horas):
+2. Arma los datos del juego en tu PC con tu copia de exvius-offline (una sola vez, tarda unas horas). Usa siempre
+   las **herramientas más nuevas** de este repositorio (`git clone` o *Code → Download ZIP*), no el zip "Source
+   code" de un Release: ese se queda congelado y no recibe las correcciones del armado. En Windows escribe
+   `python` en vez de `python3`.
    ```
-   git clone https://github.com/Elvlin/exvius-offline REPO
-   python3 tools/build_all.py REPO FFBEBATTLE
+   git clone https://github.com/raulhernandezca22-sketch/ffbe-psp
+   git clone https://github.com/Elvlin/exvius-offline
+   python3 ffbe-psp/tools/build_all.py exvius-offline FFBEBATTLE
    ```
+   Si se detiene, vuelve a correr el mismo comando: sigue donde se quedó. Antes actualiza las herramientas
+   (`git -C ffbe-psp pull`).
 3. Copia a la Memory Stick:
    ```
    ms0:/PSP/GAME/FFBEBATTLE/EBOOT.PBP
