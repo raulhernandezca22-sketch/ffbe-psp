@@ -36,6 +36,8 @@ Release o compilado) dentro de `FFBEBATTLE`; cómo pasarla a la PSP o a PPSSPP e
 - `git checkout ... returned non-zero exit status 255` en la etapa sprites (Windows): corregido el 29 nov 2026.
   Actualiza `tools/` (vuelve a bajar el repo o `git pull`) y corre el mismo comando: ahora reintenta, baja en lotes
   chicos y, si algún monstruo de eventos aún no baja, sigue sin él.
+- `error: unable to read sha1 file of monster_animated/...` en la etapa sprites (Windows): corregido el 30 nov
+  2026. Los monstruos de eventos ahora bajan directo por HTTP. Actualiza `tools/` y corre el mismo comando.
 - `json.decoder.JSONDecodeError: Extra data: line 1 column 8` en la etapa batalla: corregido el 30 nov 2026
   (exvius-offline v0.1.93 cambió el encabezado de sus tablas .tsv). Actualiza `tools/` y corre el mismo comando.
 - Usa las herramientas más nuevas del repositorio (`git pull` o *Code → Download ZIP*), no el zip "Source code"
