@@ -18,7 +18,10 @@ PSP-2000 / 3000 / Go con firmware personalizado y para PPSSPP.
 - **Historia completa**: mundos, regiones, mazmorras y misiones con sus oleadas reales, escenas de historia,
   pueblos con sus eventos, exploraciones y los videos de la historia.
 - **Batalla** por turnos como la del original: cadenas, Limit Bursts (con sus videos), espers e invocaciones (con
-  sus videos), rupturas, estados, IA de los monstruos, guiones de los jefes, AUTO y Auto Limit Burst.
+  sus videos), rupturas, estados, IA de los monstruos, guiones de los jefes, AUTO y Auto Limit Burst, REPEAT
+  (repite la vuelta anterior con sus tiempos) y tres velocidades (▶ / ▶▶ / ▶▶▶).
+- **Item Set**: los 10 huecos de objetos que se llevan a la pelea, con su tope por objeto (Potion 10, Hi-Potion
+  7…), Restock y Reset (MENU → Items → Item Set).
 - **Unidades**: equipo, materia, mejorar, despertar, convertir, vender, confianza (TMR/STMR), Vision Cards.
 - **Invocaciones** (estandartes del repo), tiendas, tiendas de intercambio, fabricación, expediciones, Vórtice
   dimensional, Clash of Wills, misiones secundarias, retos, premios diarios, buzón.
@@ -78,7 +81,8 @@ La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
 | Dónde | Botones |
 |---|---|
 | Menús | Cruceta o stick: moverse (mantener repite) · ✕ aceptar · ○ volver · L / R cambiar de página o pestaña |
-| Batalla | ↑↓ elegir unidad · ✕ atacar (o usar su habilidad lista) · ○ defender · △ habilidades (✕ usar ya, □ dejarla lista) · L objetos · □ Limit Burst · R cadena: todos los que faltan actúan escalonados, cada uno con su habilidad lista o atacando · ←→ objetivo · START terminar la vuelta · SELECT AUTO · L + SELECT huir |
+| Batalla | ↑↓ elegir unidad · ✕ atacar (o usar su habilidad lista) · ○ defender · △ habilidades (✕ usar ya, □ dejarla lista) · L objetos (los del Item Set) · □ Limit Burst · R cadena: todos los que faltan actúan escalonados, cada uno con su habilidad lista o atacando · ←→ objetivo · START REPEAT · SELECT AUTO · SELECT + R velocidad · SELECT + L (o L + SELECT) huir · SELECT + START terminar la vuelta |
+| Item Set | Cruceta: hueco · ✕ elegir objeto y cantidad (←→ de 1 en 1, ↑↓ de 10 en 10) · □ quitar · △ Restock · START Reset |
 | Mapas | Cruceta o stick: caminar · ✕ hablar / revisar · en exploraciones L + R + START: rendirse |
 | Escenas | ✕ siguiente mensaje · START saltar la escena (si *Skip* está en ON) |
 | Tutoriales | ←→ página · ↑↓ desplazar · ✕ siguiente · ○ cerrar |

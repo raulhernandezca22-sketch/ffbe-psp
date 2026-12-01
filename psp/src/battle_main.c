@@ -79,6 +79,8 @@
 #include "bgm.h"
 #include "se.h"
 #include "battlefx.h"
+#include "itemset.h"
+#include "battlerep.h"
 
 PSP_MODULE_INFO("FFBE PSP Batalla", 0, 0, 4);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -288,6 +290,7 @@ struct Actor {
     const SkillRecord *pending_skill;
     Actor *pending_target;
     const SkillRecord *ready_skill;      /* habilidad elegida de antemano (□ en el menú): sale con ✕ o con R */
+    uint8_t rep_mark;                    /* la acción en `pending` la lanzó el jugador (R / AUTO): va a REPEAT */
     /* al recibir golpes */
     int flash, shake, chain, last_hit, chain_pct;
     uint8_t chain_elem;                  /* elementos del golpe anterior de la cadena (DamageData::isElement) */
@@ -367,7 +370,11 @@ static int g_menu, g_menu_index, g_menu_scroll, g_pick, g_pick_index;
 static const SkillRecord *g_pick_skill;
 static int g_items_menu;                 /* lista de objetos (L) en vez de habilidades */
 static uint32_t g_pick_item, g_battle_items[64];
+static uint32_t g_pick_entry;   /* habilidad del menú que espera aliado (para REPEAT) */
 static int g_battle_item_count;
+extern int g_battle_speed, g_repeat_cont;   /* missions.c (save.dat OPT1): velocidad de la pelea, Repeat Continuation */
+static int g_repeat_on;                     /* REPEAT continuo (con Repeat Continuation ON) */
+static void rep_rec(const Actor *u, int kind, uint32_t id, const Actor *t);
 static const SkillRecord *g_salve;        /* 28: la lista de objetos es para esta habilidad (a todos los aliados) */
 static const SkillRecord *g_pick_salve;   /* 48 / 50: habilidad cuyo MP se paga al elegir el aliado */
 static void banner(const char *text);
@@ -3440,8 +3447,13 @@ static void actor_update(Actor *a) {
             /* se durmió o paralizó mientras esperaba */
         } else {
             if (!target || !target->alive) target = random_alive(side_of(a, 1, &count), count);
-            if (!actor_act(a, target, a->pending_skill, 0)) actor_act(a, target, NULL, 0);
+            int mark = a->rep_mark;   /* lo lanzó el jugador con R o AUTO: cuenta para REPEAT */
+            a->rep_mark = 0;
+            if (actor_act(a, target, a->pending_skill, 0)) {
+                if (mark) rep_rec(a, a->pending_skill ? REP_SKILL : REP_ATTACK, a->pending_skill ? a->pending_skill->id : 0, target);
+            } else if (actor_act(a, target, NULL, 0) && mark) rep_rec(a, REP_ATTACK, 0, target);
         }
+        a->rep_mark = 0;
     }
     if (a->fbu) anim_tick(&a->player);
     if (a->acting) {
@@ -5055,11 +5067,23 @@ static void help_bar(void) {
         {"X", "battle_com_icon_attack", "Attack"}, {"O", "battle_com_icon_defense", "Defend"},
         {"/\\", "battle_com_icon_magic", "Abilities"}, {"L", "battle_com_icon_item", "Item"},
         {"[]", "battle_com_icon_limit", "LB"}};
-    static const char *const R2[5][3] = {{"R", NULL, "Chain"}, {"<>", NULL, "Target"}, {"START", NULL, "End"},
-                                         {"SEL", NULL, "Auto"}, {"L+SEL", NULL, "Flee"}};
+    static const char *const R2[5][3] = {{"R", NULL, "Chain"}, {"START", NULL, "Repeat"}, {"SEL", NULL, "Auto"},
+                                         {"SEL+R", NULL, "Speed"}, {"SEL+L", NULL, "Flee"}};
     help_row(246, R1, 5);
     help_row(259, R2, 5);
-    if (g_auto) render_text(PANEL_X - 40, 232, 0xff40ffff, "AUTO");
+    /* los botones de la barra de abajo del original: AUTO, REPEAT y ▶ / ▶▶ / ▶▶▶ (encendidos en color) */
+    float x = PANEL_X - 4;
+    for (int b = 2; b >= 0; b--) {
+        const char *t = b == 0 ? "AUTO" : b == 1 ? "REPEAT" : NULL;
+        int on = b == 0 ? g_auto : b == 1 ? (g_repeat_on || rep_running()) : 1;
+        float w = t ? render_text_width(t) * 0.75f + 8 : 8 + 7 * (g_battle_speed + 1);
+        x -= w + 3;
+        render_rect((int)x, 229, (int)w, 12, on ? 0xd0204080 : 0xa0000000);
+        if (t) render_text_scaled((int)x + 4, 231, on ? 0xff40ffff : 0xff909090, t, 0.75f);
+        else
+            for (int k = 0; k <= g_battle_speed; k++)   /* ▶ dibujados con líneas de 1 px */
+                for (int r = 0; r < 4; r++) render_rect((int)x + 4 + k * 7 + r, 231 + r, 1, 8 - 2 * r, 0xffffffff);
+    }
 }
 
 /* marco de resistencia (GameUtils::setResistElementFrame / setResistStatusFrame): k = 1 en Libra (60 px del
@@ -6535,12 +6559,16 @@ static void menu_input(unsigned int pressed) {
     }
 }
 
+/* Los objetos de la pelea son los del Item Set, en el orden de sus huecos (BattlePartyItemList::copyFromCarryItem);
+ * un hueco que ya llegó a 0 sigue en la lista. */
 static void build_battle_items(void) {
     g_battle_item_count = 0;
-    for (int i = 0; i < inv_size() && g_battle_item_count < 64; i++) {
-        uint32_t id = inv_id_at(i);
+    for (int i = 0; i < ITEMSET_SLOTS && g_battle_item_count < 64; i++) {
+        uint32_t id = itemset_slot(i)->id;
         const Consumable *c = items_consumable(id);
-        if (c && battledata_skill(c->skill)) g_battle_items[g_battle_item_count++] = id;
+        int dup = 0;
+        for (int j = 0; j < g_battle_item_count; j++) dup |= g_battle_items[j] == id;
+        if (id && !dup && c && battledata_skill(c->skill)) g_battle_items[g_battle_item_count++] = id;
     }
 }
 
@@ -6597,14 +6625,16 @@ static void menu_desc(const char *text) {
 
 static void draw_items_menu(void) {
     menu_frame("Items");
-    if (!g_battle_item_count) { render_text(MENU_X + 4, MENU_Y + 4, 0xffc0c0c0, "No items: buy them at the Shop."); return; }
+    if (!g_battle_item_count) { render_text(MENU_X + 4, MENU_Y + 4, 0xffc0c0c0, "No items: MENU > Items > Item Set."); return; }
     for (int r = 0; r < MENU_CELLS; r++) {
         int i = g_menu_scroll + r;
         if (i >= g_battle_item_count) break;
         const Consumable *c = items_consumable(g_battle_items[i]);
         char num[12];
-        snprintf(num, sizeof(num), "x%d", inv_count(c->id));
-        menu_cell(r, i == g_menu_index, c->id, c->name, num, c->desc, i == g_menu_index ? 0xff60e0ff : 0xffffffff);
+        int left = itemset_battle_count(c->id);
+        snprintf(num, sizeof(num), "x%d", left);
+        menu_cell(r, i == g_menu_index, c->id, c->name, num, c->desc,
+                  !left ? 0xff808080 : i == g_menu_index ? 0xff60e0ff : 0xffffffff);
     }
     const Consumable *c = items_consumable(g_battle_items[g_menu_index]);
     if (c) menu_desc(c->desc);
@@ -6700,6 +6730,107 @@ static void summon_show(void) {
     int last_hit = k && k->hits ? k->frame[k->hits - 1] : 60;
     g_summon_timer = last_hit + 40 > 110 ? last_hit + 40 : 110;
     g_summon_total = g_summon_timer;
+}
+
+/* ---- REPEAT (battlerep.c: núcleo compartido con la Switch) ----
+ * Aquí solo se avisa de cada acción del jugador (rep_rec) y se ejecuta lo que toca repetir (rep_update). */
+static void rep_rec(const Actor *u, int kind, uint32_t id, const Actor *t) {
+    if (!u || u->is_enemy || u < g_party || u >= g_party + PARTY) return;
+    int ally = t && t >= g_party && t < g_party + PARTY ? (int)(t - g_party) : -1;
+    int enemy = t && t >= g_enemies && t < g_enemies + MAX_ENEMIES ? (int)(t - g_enemies) : -1;
+    rep_note((int)(u - g_party), u->id, kind, id, ally, enemy);
+}
+
+static Actor *rep_enemy(const RepAct *r) {
+    if (r->enemy >= 0 && r->enemy < g_enemy_count && g_enemies[r->enemy].alive) return &g_enemies[r->enemy];
+    if (g_target >= 0 && g_target < g_enemy_count && g_enemies[g_target].alive) return &g_enemies[g_target];
+    return auto_target();
+}
+
+static Actor *rep_ally(const RepAct *r, const SkillRecord *k, Actor *u) {
+    int revive = has_effect(k, EF_REVIVE);
+    if (r->ally >= 0 && r->ally < PARTY) {
+        Actor *a = &g_party[r->ally];
+        if (a->loaded && (a->alive || revive)) return a;
+    }
+    if (revive) for (int i = 0; i < PARTY; i++) if (g_party[i].loaded && !g_party[i].alive) return &g_party[i];
+    return u;
+}
+
+/* Una acción repetida.  Lo que ya no se puede (sin MP, en enfriamiento, sin el objeto, LB sin llenar…) pasa a
+ * ataque normal, como las acciones que esperan en `pending`. */
+static void rep_exec(Actor *u, const RepAct *r) {
+    Actor *t = rep_enemy(r);
+    int ok = 0;
+    if (r->kind == REP_GUARD) {
+        if (u->mc_left <= 0) { guard_act(u); rep_rec(u, REP_GUARD, 0, NULL); }
+        return;
+    }
+    if (r->kind == REP_LB) {
+        if (u->lb_skill && u->lb >= u->lb_cost && t && actor_act(u, t, u->lb_skill, 1)) {
+            u->acted = 1; u->lb = 0; rep_rec(u, REP_LB, 0, t); ok = 1;
+        }
+    } else if (r->kind == REP_ESPER) {
+        const SkillRecord *k = esper_skill();
+        if (k && g_evo >= 10 && t) {
+            esper_load(u);
+            summon_movie();
+            if (actor_act(u, t, k, 0)) { u->acted = 1; g_evo = 0; summon_show(); rep_rec(u, REP_ESPER, 0, t); ok = 1; }
+        }
+    } else if (r->kind == REP_ITEM) {
+        const Consumable *c = items_consumable(r->id);
+        const SkillRecord *k = c ? battledata_skill(c->skill) : NULL;
+        if (k && usable(k) && itemset_battle_count(r->id) > 0) {
+            Actor *to = (k->target == TARGET_ALLY || k->kind == SK_HEAL) && k->area == AREA_SINGLE ? rep_ally(r, k, u) : t;
+            if (to && actor_act(u, to, k, 0)) {
+                u->acted = 1; itemset_battle_use(r->id); ch_item(r->id); rep_rec(u, REP_ITEM, r->id, to); ok = 1;
+            }
+        }
+    } else if (r->kind == REP_SKILL) {
+        const SkillRecord *k = battledata_skill(r->id);
+        const SkillRecord *b = k ? branch(u, k) : NULL;
+        if (k && b && usable(b) && !has_effect(inner(b), EF_SALVE) && !skill_wait(u, b) && u->mp >= b->mp) {
+            Actor *to = inner(b)->target == TARGET_ALLY && inner(b)->area == AREA_SINGLE ? rep_ally(r, inner(b), u) : t;
+            if ((to || inner(b)->target != TARGET_ENEMY) && actor_act(u, to, k, 0)) {
+                u->acted = u->mc_left <= 0; rep_rec(u, REP_SKILL, r->id, to); ok = 1;
+            }
+        }
+    }
+    if (!ok && r->kind != REP_ATTACK && u->mc_left > 0) return;   /* en un lanzamiento múltiple no se ataca */
+    if (!ok && t && actor_act(u, t, NULL, 0)) { u->acted = 1; rep_rec(u, REP_ATTACK, 0, t); }
+}
+
+static void rep_update(void) {
+    if (!rep_running()) return;
+    if (g_phase != PH_PLAYER) { rep_stop(); return; }
+    for (int i = 0; i < PARTY; i++) {
+        Actor *u = &g_party[i];
+        RepAct r;
+        if (!rep_due(i, &r)) continue;
+        if (!u->loaded || !u->alive || (u->acted && u->mc_left <= 0)) { rep_skip(i); continue; }
+        if (!can_act(u) || u->acting || u->pending || u->ail_t[AIL_CHARM] || u->berserk_t) continue;   /* espera */
+        rep_exec(u, &r);
+        rep_done(i);
+    }
+}
+
+static void repeat_go(void) {
+    uint32_t ids[REP_UNITS];
+    for (int i = 0; i < REP_UNITS; i++) ids[i] = i < PARTY && g_party[i].loaded ? g_party[i].id : 0;
+    if (!rep_have()) { say("Nothing to repeat yet"); g_repeat_on = 0; return; }
+    g_auto = 0;   /* AUTO y REPEAT no van a la vez */
+    if (!rep_start(ids)) say("Nothing to repeat");
+}
+
+/* START: REPEAT.  Con «Repeat Continuation» (MENUSETTING_BATTLE_AUTO_REPEAT) se queda puesto vuelta tras vuelta
+ * hasta volver a apretarlo. */
+static void repeat_press(void) {
+    if (g_repeat_cont) {
+        g_repeat_on ^= 1;
+        if (!g_repeat_on) { rep_stop(); say("REPEAT off"); return; }
+        say("REPEAT on");
+    }
+    repeat_go();
 }
 
 /* MoraleBarManager::useSkillByIndex: la habilidad i de la barra (sin lanzador: BattleUtils::setSkillParams sin
@@ -7137,6 +7268,7 @@ static const OptRow OPTS[] = {
     {"Limit Burst Display", OPT_PAIR, 1, &g_lb_movie_off, "OFF", "ON", "Play the Limit Burst video of units that have one."},
     {"Continuous Auto-Battle", OPT_PAIR, 0, &g_auto_keep, "OFF", "ON", "ON: AUTO (SELECT) stays on in the next battle."},
     {"Auto Limit Burst", OPT_PAIR, 0, &g_auto_lb, "OFF", "ON", "ON: with AUTO, units use their LB when it is full."},
+    {"Repeat Continuation", OPT_PAIR, 0, &g_repeat_cont, "OFF", "ON", "ON: REPEAT (START) stays on until pressed again."},
     {"Chain Damage Multiplier", OPT_PAIR, 0, &g_chain_disp, "OFF", "ON", "Chain Damage Multiplier Display."},
     {"Unit Status Effects", OPT_PAIR, 0, &g_status_disp, "OFF", "ON", "Unit Status Effect Display."},
     {"World Movement Settings", OPT_HEAD, 0, NULL, NULL, NULL, NULL},
@@ -9676,9 +9808,13 @@ static void menu_list_input(unsigned int pressed) {
  * solo para ver (vender sigue en Shop; usar, en la batalla). */
 static int g_it_tab, g_it_sel, g_it_top, g_it_n;
 static uint32_t g_it_ids[2048];
-static const char *IT_TABS[5] = {"Items", "Materials", "Equipment", "Materia", "Key Items"};
+/* la pestaña 5 es el Item Set (ITEM_TOP «Item Set»), que en el original va arriba de la pantalla de objetos */
+#define IT_SET 5
+static const char *IT_TABS[6] = {"Items", "Materials", "Equipment", "Materia", "Key Items", "Item Set"};
+static const int IT_ORDER[6] = {IT_SET, 0, 1, 2, 3, 4};   /* orden en pantalla */
 static void items_menu_refresh(void) {
     g_it_n = 0;
+    if (g_it_tab == IT_SET) return;
     if (g_it_tab == 4) g_it_n = keyitem_owned(g_it_ids, 2048);
     else
         for (int i = 0; i < inv_size() && g_it_n < 2048; i++) {
@@ -9702,18 +9838,167 @@ static const char *it_name(uint32_t id, const char **desc) {
     if ((name = exchange_cur_name(id))) return name;
     return "Item";
 }
+/* ---- Item Set (ItemCarrySelectScene / ItemCarryNumSelectScene; reglas en itemset.c).  Original: arriba los 10
+ * huecos (5 × 2), abajo la lista de objetos de la bolsa; se toca un hueco, luego un objeto, y el deslizador elige
+ * cuántos (hasta CarryMaxNum); «Reset» (ITEM_TOP_DECK_RESET) y «Restock» (ITEM_TOP_ALL_REFILL).
+ * Forzado por la PSP: los huecos en dos columnas a la derecha de las pestañas; la lista de objetos y la cantidad
+ * se abren en una ventana encima (✕ en un hueco). */
+static int g_is_slot, g_is_mode;   /* g_is_mode: 0 huecos, 1 lista de objetos, 2 cantidad, 3 confirmar Reset */
+static int g_is_sel, g_is_top, g_is_n, g_is_num;
+static uint32_t g_is_ids[256];
+
+static void item_set_list(void) {   /* lo que se puede llevar (CarryMaxNum > 0) y queda en la bolsa, o va en ese hueco */
+    g_is_n = 0;
+    const ItemSetSlot *cur = itemset_slot(g_is_slot);
+    for (int i = 0; i < inv_size() && g_is_n < 256; i++) {
+        uint32_t id = inv_id_at(i);
+        if (itemset_carry_max(id) > 0 && (itemset_free(id) > 0 || id == cur->id)) g_is_ids[g_is_n++] = id;
+    }
+    for (int i = 1; i < g_is_n; i++)
+        for (int j = i; j > 0 && g_is_ids[j - 1] > g_is_ids[j]; j--) { uint32_t t = g_is_ids[j]; g_is_ids[j] = g_is_ids[j - 1]; g_is_ids[j - 1] = t; }
+    g_is_sel = g_is_top = 0;
+    for (int i = 0; i < g_is_n; i++) if (g_is_ids[i] == cur->id) g_is_sel = i;
+    if (g_is_sel >= 7) g_is_top = g_is_sel - 6;
+}
+
+static void item_set_input(unsigned int pressed) {
+    const ItemSetSlot *cur = itemset_slot(g_is_slot);
+    if (g_is_mode == 3) {   /* ¿Reset? */
+        if (pressed & PSP_CTRL_CROSS) { itemset_reset(); g_is_mode = 0; say("Item Set reset"); }
+        else if (pressed & PSP_CTRL_CIRCLE) g_is_mode = 0;
+        return;
+    }
+    if (g_is_mode == 2) {   /* cantidad: ← → de 1 en 1, ↑ ↓ de 10 en 10 (el deslizador del original) */
+        uint32_t id = g_is_ids[g_is_sel];
+        int max = itemset_slot_max(g_is_slot, id);
+        if (pressed & PSP_CTRL_RIGHT) g_is_num++;
+        if (pressed & PSP_CTRL_LEFT) g_is_num--;
+        if (pressed & PSP_CTRL_UP) g_is_num += 10;
+        if (pressed & PSP_CTRL_DOWN) g_is_num -= 10;
+        if (g_is_num > max) g_is_num = max;
+        if (g_is_num < 0) g_is_num = 0;
+        if (pressed & PSP_CTRL_CROSS) { itemset_put(g_is_slot, id, g_is_num); g_is_mode = 0; }
+        else if (pressed & PSP_CTRL_CIRCLE) g_is_mode = 1;
+        return;
+    }
+    if (g_is_mode == 1) {   /* lista de objetos */
+        if (g_is_n) {
+            if (pressed & PSP_CTRL_DOWN) g_is_sel = (g_is_sel + 1) % g_is_n;
+            if (pressed & PSP_CTRL_UP) g_is_sel = (g_is_sel + g_is_n - 1) % g_is_n;
+            if (g_is_sel < g_is_top) g_is_top = g_is_sel;
+            if (g_is_sel >= g_is_top + 7) g_is_top = g_is_sel - 6;
+        }
+        if ((pressed & PSP_CTRL_CROSS) && g_is_n) {
+            uint32_t id = g_is_ids[g_is_sel];
+            int max = itemset_slot_max(g_is_slot, id);
+            g_is_num = id == cur->id ? cur->count : max;
+            if (g_is_num > max) g_is_num = max;
+            g_is_mode = 2;
+        }
+        if (pressed & PSP_CTRL_CIRCLE) g_is_mode = 0;
+        return;
+    }
+    if (pressed & PSP_CTRL_RIGHT) g_is_slot = g_is_slot % 2 ? g_is_slot - 1 : g_is_slot + 1;
+    if (pressed & PSP_CTRL_LEFT) g_is_slot = g_is_slot % 2 ? g_is_slot - 1 : g_is_slot + 1;
+    if (pressed & PSP_CTRL_DOWN) g_is_slot = (g_is_slot + 2) % ITEMSET_SLOTS;
+    if (pressed & PSP_CTRL_UP) g_is_slot = (g_is_slot + ITEMSET_SLOTS - 2) % ITEMSET_SLOTS;
+    if (pressed & PSP_CTRL_CROSS) {
+        item_set_list();
+        if (!g_is_n) say("No items that can be carried into battle");
+        else g_is_mode = 1;
+    }
+    if ((pressed & PSP_CTRL_SQUARE) && cur->id) itemset_put(g_is_slot, 0, 0);   /* quitar: vuelve a la bolsa */
+    if (pressed & PSP_CTRL_TRIANGLE) say(itemset_restock() ? "Restocked" : "Nothing to restock");
+    if ((pressed & PSP_CTRL_START) && itemset_active()) g_is_mode = 3;
+    if (pressed & PSP_CTRL_CIRCLE) go_home();
+}
+
+static void item_set_icon(uint32_t id, float x, float y, float size) {
+    LoginDay d = {20, 0, 0, id, 0, ""};
+    login_icon(&d, x, y, size);
+}
+
+static void draw_item_set(void) {
+    char t[64];
+    const char *name, *desc;
+    snprintf(t, sizeof(t), "Item Set  %d/%d", itemset_active(), ITEMSET_SLOTS);
+    render_text_scaled(120, HOME_TOP + 4, 0xff60e0ff, t, 0.8f);
+    for (int i = 0; i < ITEMSET_SLOTS; i++) {
+        const ItemSetSlot *sl = itemset_slot(i);
+        float x = 118 + (i % 2) * 180, y = HOME_TOP + 16 + (i / 2) * 36;
+        ui_named(i == g_is_slot && g_is_mode == 0 ? "button_item2" : "button_item1", x, y, 176, 34);
+        if (!sl->id) { render_text_scaled((int)x + 12, (int)y + 12, 0xff808080, "Empty", 0.8f); continue; }
+        item_set_icon(sl->id, x + 5, y + 4, 26);
+        if (!items_info(sl->id, &name, &desc, NULL, NULL) || !name) name = "Item";
+        text_wrap((int)x + 36, (int)y + 4, 0xffffffff, name, 100, 0.68f, 2, 8);
+        snprintf(t, sizeof(t), "%d/%d", sl->count, itemset_carry_max(sl->id));
+        render_text_scaled((int)(x + 170 - render_text_width(t) * 0.75f), (int)y + 20, sl->count ? 0xffffffa0 : 0xff6060ff, t, 0.75f);
+    }
+    render_rect(114, 228, SCREEN_W - 118, 40, 0xc0000000);
+    {
+        const ItemSetSlot *sl = itemset_slot(g_is_slot);
+        if (sl->id && items_info(sl->id, &name, &desc, NULL, NULL) && name) {
+            render_text_scaled(120, 230, 0xff60e0ff, name, 0.75f);
+            text_wrap(120, 241, 0xffd0d0d0, desc ? desc : "", SCREEN_W - 130, 0.62f, 1, 8);
+        } else render_text_scaled(120, 230, 0xffa0a0a0, "Empty slot: X to choose an item.", 0.75f);
+    }
+    render_text_scaled(120, 256, 0xffa0a0a0, "X set  [] remove  /\\ Restock  START Reset  O back", 0.68f);
+    if (g_is_mode == 1 || g_is_mode == 2) {   /* lista de objetos de la bolsa */
+        float wx = 150, wy = HOME_TOP + 10, ww = 300, wh = 220;
+        ui_window(wx, wy, ww, wh);
+        render_text_scaled((int)wx + 10, (int)wy + 6, 0xff60e0ff, "Choose an item", 0.8f);
+        for (int r = 0; r < 7 && g_is_top + r < g_is_n; r++) {
+            int i = g_is_top + r;
+            uint32_t id = g_is_ids[i];
+            float y = wy + 20 + r * 26;
+            ui_named(i == g_is_sel ? "button_middle_long2" : "button_middle_long1", wx + 8, y, ww - 16, 24);
+            item_set_icon(id, wx + 12, y + 2, 20);
+            if (!items_info(id, &name, &desc, NULL, NULL) || !name) name = "Item";
+            render_text_scaled((int)wx + 38, (int)y + 7, 0xffffffff, name, 0.75f);
+            snprintf(t, sizeof(t), "x%d", itemset_free(id));
+            render_text_scaled((int)(wx + ww - 16 - render_text_width(t) * 0.75f), (int)y + 7, 0xffffffa0, t, 0.75f);
+        }
+        render_text_scaled((int)wx + 10, (int)(wy + wh - 14), 0xffa0a0a0, "X choose  O back   (x = in your bag)", 0.68f);
+    }
+    if (g_is_mode == 2) {   /* cantidad (ItemCarryNumSelectScene) */
+        uint32_t id = g_is_ids[g_is_sel];
+        int max = itemset_slot_max(g_is_slot, id);
+        float wx = 170, wy = 96, ww = 260, wh = 84;
+        ui_window(wx, wy, ww, wh);
+        if (!items_info(id, &name, &desc, NULL, NULL) || !name) name = "Item";
+        item_set_icon(id, wx + 10, wy + 8, 24);
+        render_text_scaled((int)wx + 40, (int)wy + 14, 0xffffffff, name, 0.8f);
+        float bx = wx + 30, bw = ww - 60;
+        ui_named("num_slider_frame", bx - 3, wy + 42, bw + 6, 13);
+        ui_named("num_slider_bg", bx, wy + 45, bw, 7);
+        int g = ui_id("num_slider_gauge");
+        if (g >= 0 && max > 0 && g_is_num > 0) ui_draw(g, bx, wy + 45.5f, bw * g_is_num / max, 6, 0xffffffff);
+        ui_named("num_slider_handle", bx + (max ? bw * g_is_num / max : 0) - 8, wy + 39, 16, 20);
+        snprintf(t, sizeof(t), "%d / %d", g_is_num, max);
+        render_text_scaled((int)(wx + ww / 2 - render_text_width(t) * 0.45f), (int)wy + 58, 0xffffffa0, t, 0.9f);
+        render_text_scaled((int)wx + 10, (int)(wy + wh - 12), 0xffa0a0a0, "<> 1  up/down 10  X OK  O back", 0.65f);
+    }
+    if (g_is_mode == 3) {
+        ui_window(150, 100, 300, 60);
+        render_text_scaled(166, 112, 0xffffffff, "Reset the Item Set?", 0.85f);
+        render_text_scaled(166, 136, 0xffa0a0a0, "X yes   O no", 0.75f);
+    }
+}
+
 static void draw_items_screen(void) {
     char t[64];
     dim_background();
     draw_header();
     ui_window(0, HOME_TOP, 110, SCREEN_H - HOME_TOP);
-    for (int k = 0; k < 5; k++) {
-        float y = HOME_TOP + 8 + k * 26;
+    for (int v = 0; v < 6; v++) {
+        int k = IT_ORDER[v];
+        float y = HOME_TOP + 8 + v * 26;
         ui_named(k == g_it_tab ? "button_middle_long2" : "button_middle_long1", 6, y, 98, 24);
         render_text_scaled(16, (int)y + 7, k == g_it_tab ? 0xffffffff : 0xffa0a0a0, IT_TABS[k], 0.85f);
     }
     render_text_scaled(8, 252, 0xffa0a0a0, "L/R tab  O back", 0.7f);
     ui_window(112, HOME_TOP, SCREEN_W - 112, SCREEN_H - HOME_TOP);
+    if (g_it_tab == IT_SET) { draw_item_set(); return; }
     if (!g_it_n) { render_text_scaled(124, HOME_TOP + 16, 0xffc0c0c0, "Nothing here.", 0.85f); return; }
     for (int r = 0; r < 10 && g_it_top + r < g_it_n; r++) {
         int i = g_it_top + r;
@@ -9737,11 +10022,16 @@ static void draw_items_screen(void) {
     render_text_scaled((int)(SCREEN_W - 8 - render_text_width(t) * 0.7f), HOME_TOP + 2, 0xffa0a0a0, t, 0.7f);
 }
 static void items_screen_input(unsigned int pressed) {
+    if (g_it_tab == IT_SET && g_is_mode) { item_set_input(pressed); return; }   /* lista o cantidad abierta */
     if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
-        g_it_tab = (g_it_tab + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : 4)) % 5;
+        int v = 0;
+        while (v < 5 && IT_ORDER[v] != g_it_tab) v++;
+        g_it_tab = IT_ORDER[(v + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : 5)) % 6];
         g_it_sel = g_it_top = 0;
         items_menu_refresh();
+        return;
     }
+    if (g_it_tab == IT_SET) { item_set_input(pressed); return; }
     if (g_it_n) {
         if (pressed & PSP_CTRL_RIGHT) g_it_sel = (g_it_sel + 1) % g_it_n;
         if (pressed & PSP_CTRL_LEFT) g_it_sel = (g_it_sel + g_it_n - 1) % g_it_n;
@@ -11121,6 +11411,7 @@ static void shop_input(unsigned int pressed) {
         if ((pressed & PSP_CTRL_TRIANGLE) && known && recipe_book(id)) say("Recipes can't be sold");
         else if ((pressed & PSP_CTRL_TRIANGLE) && known) {
             if (inv_count(id) <= 0) say("You don't have that item (or it's equipped)");
+            else if (itemset_free(id) <= 0) say("That item is in the Item Set");
             else { inv_add(id, -1); gil_gain(sell); }
         }
         if (pressed & PSP_CTRL_CIRCLE) {
@@ -12357,6 +12648,8 @@ int main(int argc, char *argv[]) {
     join(path, sizeof(path), "itemcap.dat");
     items_caps_load(path);
     MEMLOG("items_caps_load");
+    join(path, sizeof(path), "itemset.dat");   /* cuántos caben de cada objeto en el Item Set (CarryMaxNum) */
+    itemset_load_max(path);
     join(path, sizeof(path), "exchange.dat");
     exchange_load(path);
     MEMLOG("exchange_load");
@@ -12501,6 +12794,15 @@ int main(int argc, char *argv[]) {
     }
     progress_load(path);
     MEMLOG("progress_load");
+#ifdef TEST_SPEED   /* prueba: la pelea empieza a esa velocidad (0..2) */
+    g_battle_speed = TEST_SPEED;
+#endif
+#ifdef TEST_ITEMSET   /* prueba: Potion, Hi-Potion, Phoenix Down y Ether en la bolsa para llenar el Item Set */
+    {
+        static const uint32_t give[][2] = {{101000100, 20}, {101000200, 10}, {102000100, 6}, {103000100, 6}};
+        for (int i = 0; i < 4; i++) if (inv_count(give[i][0]) < (int)give[i][1]) inv_add(give[i][0], (int)give[i][1] - inv_count(give[i][0]));
+    }
+#endif
     {   /* partidas de antes del rango: el que dan las misiones superadas, con sus 100 lapis por rango */
         int up = rank_backfill();
         if (up > 0) {
@@ -13014,8 +13316,10 @@ int main(int argc, char *argv[]) {
                     else if (actor_act(me, ally, g_pick_skill, 0)) {
                         me->acted = me->mc_left <= 0;
                         g_menu = g_pick = 0;
-                        if (g_pick_item) { inv_add(g_pick_item, -1); ch_item(g_pick_item); }
+                        if (g_pick_item) { itemset_battle_use(g_pick_item); ch_item(g_pick_item); }
                         if (g_pick_item) salve_pay(me, g_pick_salve);
+                        if (!g_pick_item) rep_rec(me, REP_SKILL, g_pick_entry, ally);
+                        else if (!g_pick_salve) rep_rec(me, REP_ITEM, g_pick_item, ally);
                         g_pick_salve = NULL;
                     }
                 }
@@ -13034,18 +13338,18 @@ int main(int argc, char *argv[]) {
                         all = *k;
                         all.area = AREA_ALL;
                         all.target = TARGET_ALLY;
-                        if (inv_count(id) <= 0) say("None left");
+                        if (itemset_battle_count(id) <= 0) say("None left");
                         else if (actor_act(me, me, &all, 0)) {
                             me->mp -= me->mp < g_salve->mp ? me->mp : g_salve->mp;
                             banner(g_salve->name);
                             me->acted = 1;
                             g_menu = 0;
-                            inv_add(id, -1);
+                            itemset_battle_use(id);
                             ch_item(id);
                             g_salve = NULL;
                         }
                     }
-                    else if (inv_count(id) <= 0) say("None left");
+                    else if (itemset_battle_count(id) <= 0) say("None left");
                     else if ((k->target == TARGET_ALLY || k->kind == SK_HEAL) && k->area == AREA_SINGLE) {
                         g_pick = 1;
                         g_pick_skill = k;
@@ -13058,8 +13362,9 @@ int main(int argc, char *argv[]) {
                     } else if (actor_act(me, target, k, 0)) {
                         me->acted = 1;
                         g_menu = 0;
-                        inv_add(id, -1);
+                        itemset_battle_use(id);
                         ch_item(id);
+                        if (!g_salve) rep_rec(me, REP_ITEM, id, target);
                         salve_pay(me, g_salve);   /* 48 / 50 */
                         g_salve = NULL;
                     }
@@ -13100,7 +13405,7 @@ int main(int argc, char *argv[]) {
                         else if (target) {
                             esper_load(me);
                             summon_movie();
-                            if (actor_act(me, target, k, 0)) { me->acted = 1; g_menu = 0; g_evo = 0; summon_show(); }
+                            if (actor_act(me, target, k, 0)) { me->acted = 1; g_menu = 0; g_evo = 0; summon_show(); rep_rec(me, REP_ESPER, 0, target); }
                         }
                     } else if (has_effect(inner(k), EF_SALVE)) {   /* 28: elegir uno de sus objetos */
                         const SkillRecord *sk = inner(k);
@@ -13110,7 +13415,7 @@ int main(int argc, char *argv[]) {
                             for (int j = 0; e && e->type == EF_SALVE && j + 1 < 8; j += 2) {
                                 uint32_t id = (uint32_t)(uint16_t)e->v[j] | (uint32_t)(uint16_t)e->v[j + 1] << 15;
                                 const Consumable *c = items_consumable(id);
-                                if (id && c && battledata_skill(c->skill) && inv_count(id) > 0 && g_battle_item_count < 64)
+                                if (id && c && battledata_skill(c->skill) && itemset_battle_count(id) > 0 && g_battle_item_count < 64)
                                     g_battle_items[g_battle_item_count++] = id;
                             }
                         }
@@ -13123,11 +13428,13 @@ int main(int argc, char *argv[]) {
                         g_pick = 1;   /* luego se elige el aliado */
                         g_pick_skill = k;
                         g_pick_item = 0;
+                        g_pick_entry = menu_entry(me, g_menu_index) ? menu_entry(me, g_menu_index)->id : k->id;
                         g_pick_index = selected;
                         if (has_effect(inner(k), EF_REVIVE))
                             for (int i = 0; i < PARTY; i++) if (g_party[i].loaded && !g_party[i].alive) { g_pick_index = i; break; }
                     } else if (target || inner(k)->target != TARGET_ENEMY) {
-                        if (actor_act(me, target, k, 0)) { me->acted = me->mc_left <= 0; g_menu = 0; }
+                        uint32_t entry = menu_entry(me, g_menu_index) ? menu_entry(me, g_menu_index)->id : k->id;
+                        if (actor_act(me, target, k, 0)) { me->acted = me->mc_left <= 0; g_menu = 0; rep_rec(me, REP_SKILL, entry, target); }
                     }
                 }
             }
@@ -13158,11 +13465,33 @@ int main(int argc, char *argv[]) {
             if (pressed & PSP_CTRL_UP) selected = (selected + PARTY - 1) % PARTY;
             for (int n = 0; n < PARTY && !g_party[selected].loaded; n++)   /* salta los huecos vacíos */
                 selected = (pressed & PSP_CTRL_UP) ? (selected + PARTY - 1) % PARTY : (selected + 1) % PARTY;
-            int flee = (pressed & PSP_CTRL_SELECT) && (pad.Buttons & PSP_CTRL_LTRIGGER);   /* L + SELECT: huir */
-            if ((pressed & PSP_CTRL_SELECT) && !flee) {   /* SELECT: AUTO (el botón de la barra del original) */
+            /* Botones de la barra de abajo del original (AUTO, REPEAT, ▶ / ▶▶ / ▶▶▶).  Forzado por la PSP: SELECT
+             * solo = AUTO (al soltarlo); SELECT mantenido + R = velocidad, + L = huir, + START = acabar la vuelta;
+             * START = REPEAT.  L + SELECT sigue siendo huir. */
+            static int sel_was, sel_combo;
+            int sel_held = (pad.Buttons & PSP_CTRL_SELECT) != 0;
+            int flee = 0, end_turn = 0;
+            if (pressed & PSP_CTRL_SELECT) {
+                sel_combo = 0;
+                if (pad.Buttons & PSP_CTRL_LTRIGGER) flee = sel_combo = 1;   /* L + SELECT: huir */
+            }
+            if (sel_held) {   /* SELECT mantenido + botón (también si se aprietan en el mismo cuadro) */
+                if (pressed & PSP_CTRL_LTRIGGER) flee = sel_combo = 1;
+                if (pressed & PSP_CTRL_RTRIGGER) {   /* ▶ / ▶▶ / ▶▶▶: velocidad de la pelea */
+                    sel_combo = 1;
+                    g_battle_speed = (g_battle_speed + 1) % 3;
+                    say(g_battle_speed == 0 ? "Battle speed x1" : g_battle_speed == 1 ? "Battle speed x2" : "Battle speed x3");
+                }
+                if (pressed & PSP_CTRL_START) end_turn = sel_combo = 1;
+            }
+            if (sel_held) pressed &= ~(unsigned)(PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START);
+            if (sel_was && !sel_held && !sel_combo) {   /* SELECT: AUTO (el botón de la barra del original) */
                 g_auto ^= 1;
+                if (g_auto) { g_repeat_on = 0; rep_stop(); }   /* AUTO y REPEAT no van a la vez */
                 say(g_auto ? "AUTO on" : "AUTO off");
             }
+            sel_was = sel_held;
+            if ((pressed & PSP_CTRL_START) && g_phase == PH_PLAYER) repeat_press();   /* START: REPEAT */
             if (flee && g_field_battle) {
                 if (g_ms.waves[g_ms.missions[g_mission].first_wave + g_wave].boss) say("You can't escape this battle");
                 else { ch_escape(); back_to_field(); continue; }   /* huir de un encuentro: de vuelta al mapa */
@@ -13175,18 +13504,20 @@ int main(int argc, char *argv[]) {
                 else if ((pressed & PSP_CTRL_CROSS) && can && me->ready_skill) {   /* la habilidad lista */
                     const SkillRecord *k = me->ready_skill;
                     me->ready_skill = NULL;
-                    if (actor_act(me, target, k, 0) || actor_act(me, target, NULL, 0)) me->acted = 1;
+                    if (actor_act(me, target, k, 0)) { me->acted = 1; rep_rec(me, REP_SKILL, k->id, target); }
+                    else if (actor_act(me, target, NULL, 0)) { me->acted = 1; rep_rec(me, REP_ATTACK, 0, target); }
                 }
-                else if ((pressed & PSP_CTRL_CROSS) && can && actor_act(me, target, NULL, 0)) me->acted = 1;
+                else if ((pressed & PSP_CTRL_CROSS) && can && actor_act(me, target, NULL, 0)) { me->acted = 1; rep_rec(me, REP_ATTACK, 0, target); }
                 else if ((pressed & PSP_CTRL_CROSS) && me->jump_ready && me->alive && !me->acted && !me->pending) {
                     me->hidden = 0;   /* 134: el jugador activa la caída */
                     popup_text(me->x, me->y + me->top_y, 0, 0xff60e0ff, "RETURNS");
                     jump_land(me);
                     me->acted = 1;
                 }
-                if ((pressed & PSP_CTRL_CIRCLE) && can && me->mc_left <= 0) guard_act(me);   /* defender (deslizar abajo) */
+                if ((pressed & PSP_CTRL_CIRCLE) && can && me->mc_left <= 0) { guard_act(me); rep_rec(me, REP_GUARD, 0, NULL); }   /* defender (deslizar abajo) */
                 if ((pressed & PSP_CTRL_TRIANGLE) && can) { g_menu = 1; g_items_menu = 0; g_menu_index = g_menu_scroll = 0; }
-                if ((pressed & PSP_CTRL_LTRIGGER) && can) {
+                if ((pressed & PSP_CTRL_LTRIGGER) && can && !itemset_active()) say("No Item Set: MENU > Items > Item Set");
+                else if ((pressed & PSP_CTRL_LTRIGGER) && can) {
                     g_salve = NULL;
                     build_battle_items();
                     g_menu = 1;
@@ -13196,11 +13527,11 @@ int main(int argc, char *argv[]) {
                 if ((pressed & PSP_CTRL_SQUARE) && can) {
                     if (!me->lb_skill) say("This unit has no LB");
                     else if (me->lb < me->lb_cost) say("The LB gauge is not full");
-                    else if (actor_act(me, target, me->lb_skill, 1)) { me->acted = 1; me->lb = 0; }
+                    else if (actor_act(me, target, me->lb_skill, 1)) { me->acted = 1; me->lb = 0; rep_rec(me, REP_LB, 0, target); }
                 }
                 int busy = g_menu || g_sc_text;
                 for (int i = 0; i < PARTY; i++) busy |= g_party[i].acting || g_party[i].pending;
-                if ((pressed & PSP_CTRL_RTRIGGER) || (g_auto && !busy)) {   /* cadena (y AUTO): los que faltan atacan escalonados */
+                if ((pressed & PSP_CTRL_RTRIGGER) || (g_auto && !busy && !rep_running())) {   /* cadena (y AUTO): los que faltan atacan escalonados */
                     int order = 0;
                     for (int i = 0; i < PARTY; i++) {
                         Actor *u = &g_party[i];
@@ -13208,6 +13539,7 @@ int main(int argc, char *argv[]) {
                             u->lb >= u->lb_cost && actor_act(u, target, u->lb_skill, 1)) {   /* Auto Limit Burst */
                             u->acted = 1;
                             u->lb = 0;
+                            rep_rec(u, REP_LB, 0, target);
                             continue;
                         }
                         if (can_act(u) && !u->acted && !u->acting) {
@@ -13219,11 +13551,12 @@ int main(int argc, char *argv[]) {
                             u->pending_skill = u->ready_skill;   /* la habilidad lista, o atacar */
                             u->ready_skill = NULL;
                             u->pending_target = target;
+                            u->rep_mark = 1;
                             u->acted = 1;
                         }
                     }
                 }
-                if (pressed & PSP_CTRL_START)
+                if (end_turn)   /* SELECT + START: acabar la vuelta (de la PSP) */
                     for (int i = 0; i < PARTY; i++) g_party[i].acted = 1;
             }
         }
@@ -13235,141 +13568,153 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        battlefx_update();
-        se_later_tick();
-        wave_progress_update();
-        chain_gauge_update(target);
-        mapfx_update();
-        if (g_ui_wait > 0) g_ui_wait--;
-        for (int i = 0; i < PARTY; i++) actor_update(&g_party[i]);
-        for (int i = 0; i < g_enemy_count; i++) actor_update(&g_enemies[i]);
-        if (g_sc_count && (g_phase == PH_PLAYER || g_phase == PH_ENEMY)) {   /* eventos del guion por monstruo */
-            for (int i = 0; i < g_enemy_count; i++) {
-                Actor *e = &g_enemies[i];
-                if (!e->loaded) continue;
-                if (!e->alive && !e->script_dead) { e->script_dead = 1; script_fire(SC_DEAD, e); }
-                if (e->alive) { script_fire(SC_HP_PER, e); script_fire(SC_HP, e); script_fire(SC_AI_FLAG, e); }
+        /* ▶ / ▶▶ / ▶▶▶: la pelea avanza 1, 2 o 3 cuadros por cuadro de la pantalla (el dibujo, una vez) */
+        int sim_steps = g_battle_speed + 1, sim_leave = 0;
+        for (int sim = 0; sim < sim_steps && !sim_leave; sim++) {
+            {   /* REPEAT (battlerep.c): la vuelta del grupo empieza / acaba; sus cuadros; lo que toca repetir */
+                static int rep_phase = -1;
+                if (g_phase == PH_PLAYER && rep_phase != PH_PLAYER) { rep_turn_begin(); if (g_repeat_on) repeat_go(); }
+                else if (g_phase != PH_PLAYER && rep_phase == PH_PLAYER) rep_turn_end();
+                rep_phase = g_phase;
+                if (g_phase == PH_PLAYER && !scripting) { rep_tick(); rep_update(); }
             }
-        }
-
-        /* fases del turno */
-        int party_busy = busy(g_party, PARTY), enemy_busy = busy(g_enemies, g_enemy_count);
-        if (scripting) {
-            /* la pelea espera a que acabe el diálogo */
-        } else if (g_sc_terminate && (g_phase == PH_PLAYER || g_phase == PH_ENEMY) && !party_busy && !enemy_busy) {
-            g_sc_terminate = 0;   /* comando 13: la oleada cuenta como superada */
-            for (int i = 0; i < g_enemy_count; i++) g_enemies[i].alive = 0;
-            finish_wave();
-        } else if (g_phase == PH_PLAYER || g_phase == PH_ENEMY) {
-            if (!first_standing(g_enemies, g_enemy_count) && !party_busy) {
-                script_fire(SC_WIN, NULL);   /* diálogo de victoria antes de cerrar la oleada */
-                if (!script_active()) finish_wave();
-            } else if (!first_standing(g_party, PARTY) && !enemy_busy) {
-                script_fire(SC_GAMEOVER, NULL);   /* algunos guiones siguen la historia aunque pierdas */
-                if (!script_active()) {
-                    g_phase = PH_DEFEAT;
-                    g_go_win = continue_allowed() ? 0 : 1;
-                    g_go_sel = 0;
-                    se_play('s', 76);   /* BattleGameOverScene::initEffect: se_battle_gameover */
-                    g_phase_timer = 90;
-                    /* initEffect: máscara negra (alfa 180) y battle_gameover encima, sin música; se queda al final */
-                    g_gameover_anim = mapfx_play_ex("battle_animation__battle_gameover", 240, 136, 3);
-                    if (g_gameover_anim) { g_phase_timer = g_gameover_anim; bgm_stop(0); }
-                }
-            }
-        }
-        if (!scripting && g_phase == PH_PLAYER && !party_busy && !g_menu && !script_active()) {
-            int waiting = 0;
-            for (int i = 0; i < PARTY; i++)
-                if (can_act(&g_party[i]) && !g_party[i].acted && !g_party[i].ail_t[AIL_CHARM] && !g_party[i].berserk_t) waiting = 1;
-            if (!waiting && first_standing(g_enemies, g_enemy_count)) {
-                g_phase = PH_ENEMY;
-                for (int i = 0; i < PARTY; i++) {   /* encantados: atacan a un aliado */
-                    Actor *u = &g_party[i];
-                    if (!u->ail_t[AIL_CHARM] || !can_act(u) || u->acted) continue;
-                    Actor *ally = charm_target(u);
-                    if (ally) { u->pending = 2 + i * 6; u->pending_skill = NULL; u->pending_target = ally; u->acted = 1; }
-                }
-                for (int i = 0; i < PARTY; i++) {   /* berserk (68): ataque normal a un enemigo al azar */
-                    Actor *u = &g_party[i];
-                    if (!u->berserk_t || u->ail_t[AIL_CHARM] || !can_act(u) || u->acted) continue;
-                    Actor *foe = random_alive(g_enemies, g_enemy_count);
-                    if (foe) { u->pending = 2 + i * 6; u->pending_skill = NULL; u->pending_target = foe; u->acted = 1; }
-                }
-                field_recover(g_party, PARTY, FE_TURN_END);   /* termina el turno del grupo */
-                field_tick(1);
-                field_recover(g_enemies, g_enemy_count, FE_TURN_START);
-                g_party_did_last = g_party_did_now;
-                g_party_did_now = 0;
-                for (int i = 0; i < g_enemy_count; i++) g_enemies[i].guard = 0;   /* BattleUnit::initTurn */
+            battlefx_update();
+            se_later_tick();
+            wave_progress_update();
+            chain_gauge_update(target);
+            mapfx_update();
+            if (g_ui_wait > 0) g_ui_wait--;
+            for (int i = 0; i < PARTY; i++) actor_update(&g_party[i]);
+            for (int i = 0; i < g_enemy_count; i++) actor_update(&g_enemies[i]);
+            if (g_sc_count && (g_phase == PH_PLAYER || g_phase == PH_ENEMY)) {   /* eventos del guion por monstruo */
                 for (int i = 0; i < g_enemy_count; i++) {
                     Actor *e = &g_enemies[i];
-                    e->recv_last = e->recv_now; e->phys_el_last = e->phys_el_now; e->mag_el_last = e->mag_el_now;
-                    e->recv_now = e->phys_el_now = e->mag_el_now = 0;
-                    plan_enemy_turn(e);
+                    if (!e->loaded) continue;
+                    if (!e->alive && !e->script_dead) { e->script_dead = 1; script_fire(SC_DEAD, e); }
+                    if (e->alive) { script_fire(SC_HP_PER, e); script_fire(SC_HP, e); script_fire(SC_AI_FLAG, e); }
                 }
-                g_enemy_cursor = 0;
-                g_phase_timer = 20;
-                /* changeNextTurn(2) → exitTurnBegin: la moral que se ve pasa a ser la de ahora; waitChangeTurn →
-                 * exitTurnEnd: baja el enfriamiento de las habilidades; luego initMoraleBarSkill (useNextEnemySkill) */
-                morale_turn_begin(2);
-                morale_turn_end();
-                if (morale_on()) { int ei = morale_next_enemy_skill(); if (ei >= 0) morale_cast(ei); }
-                script_fire(SC_TURN, NULL);   /* eventos de turno en la fase enemiga */
             }
-        } else if (!scripting && g_phase == PH_ENEMY && !enemy_busy && !party_busy && --g_phase_timer <= 0) {
-            /* los monstruos actúan uno tras otro, cada uno con todas sus acciones del turno */
-            while (g_enemy_cursor < g_enemy_count) {
-                Actor *e = &g_enemies[g_enemy_cursor];
-                if (e->alive && can_act(e) && e->queue_pos < e->queue_len) break;
-                g_enemy_cursor++;
+
+            /* fases del turno */
+            int party_busy = busy(g_party, PARTY), enemy_busy = busy(g_enemies, g_enemy_count);
+            if (scripting) {
+                /* la pelea espera a que acabe el diálogo */
+            } else if (g_sc_terminate && (g_phase == PH_PLAYER || g_phase == PH_ENEMY) && !party_busy && !enemy_busy) {
+                g_sc_terminate = 0;   /* comando 13: la oleada cuenta como superada */
+                for (int i = 0; i < g_enemy_count; i++) g_enemies[i].alive = 0;
+                finish_wave();
+            } else if (g_phase == PH_PLAYER || g_phase == PH_ENEMY) {
+                if (!first_standing(g_enemies, g_enemy_count) && !party_busy) {
+                    script_fire(SC_WIN, NULL);   /* diálogo de victoria antes de cerrar la oleada */
+                    if (!script_active()) finish_wave();
+                } else if (!first_standing(g_party, PARTY) && !enemy_busy) {
+                    script_fire(SC_GAMEOVER, NULL);   /* algunos guiones siguen la historia aunque pierdas */
+                    if (!script_active()) {
+                        g_phase = PH_DEFEAT;
+                        g_go_win = continue_allowed() ? 0 : 1;
+                        g_go_sel = 0;
+                        se_play('s', 76);   /* BattleGameOverScene::initEffect: se_battle_gameover */
+                        g_phase_timer = 90;
+                        /* initEffect: máscara negra (alfa 180) y battle_gameover encima, sin música; se queda al final */
+                        g_gameover_anim = mapfx_play_ex("battle_animation__battle_gameover", 240, 136, 3);
+                        if (g_gameover_anim) { g_phase_timer = g_gameover_anim; bgm_stop(0); }
+                    }
+                }
             }
-            if (g_enemy_cursor < g_enemy_count) {
-                Actor *e = &g_enemies[g_enemy_cursor];
-                const SkillRecord *k = e->queue_skill[e->queue_pos];
-                Actor *t = e->queue_target[e->queue_pos++];
-                if (e->ail_t[AIL_CHARM]) {   /* encantado: ataque normal a otro monstruo */
-                    e->queue_pos = e->queue_len;
-                    Actor *other = charm_target(e);
-                    if (other) actor_act(e, other, NULL, 0);
-                } else if (e->berserk_t) {   /* berserk (68): ataque normal a uno del grupo al azar */
-                    e->queue_pos = e->queue_len;
-                    Actor *foe = random_alive(g_party, PARTY);
-                    if (foe) actor_act(e, foe, NULL, 0);
-                } else if (k == &GUARD_ACTION) {
-                    guard_act(e);
+            if (!scripting && g_phase == PH_PLAYER && !party_busy && !g_menu && !script_active()) {
+                int waiting = 0;
+                for (int i = 0; i < PARTY; i++)
+                    if (can_act(&g_party[i]) && !g_party[i].acted && !g_party[i].ail_t[AIL_CHARM] && !g_party[i].berserk_t) waiting = 1;
+                if (!waiting && first_standing(g_enemies, g_enemy_count)) {
+                    g_phase = PH_ENEMY;
+                    for (int i = 0; i < PARTY; i++) {   /* encantados: atacan a un aliado */
+                        Actor *u = &g_party[i];
+                        if (!u->ail_t[AIL_CHARM] || !can_act(u) || u->acted) continue;
+                        Actor *ally = charm_target(u);
+                        if (ally) { u->pending = 2 + i * 6; u->pending_skill = NULL; u->pending_target = ally; u->acted = 1; }
+                    }
+                    for (int i = 0; i < PARTY; i++) {   /* berserk (68): ataque normal a un enemigo al azar */
+                        Actor *u = &g_party[i];
+                        if (!u->berserk_t || u->ail_t[AIL_CHARM] || !can_act(u) || u->acted) continue;
+                        Actor *foe = random_alive(g_enemies, g_enemy_count);
+                        if (foe) { u->pending = 2 + i * 6; u->pending_skill = NULL; u->pending_target = foe; u->acted = 1; }
+                    }
+                    field_recover(g_party, PARTY, FE_TURN_END);   /* termina el turno del grupo */
+                    field_tick(1);
+                    field_recover(g_enemies, g_enemy_count, FE_TURN_START);
+                    g_party_did_last = g_party_did_now;
+                    g_party_did_now = 0;
+                    for (int i = 0; i < g_enemy_count; i++) g_enemies[i].guard = 0;   /* BattleUnit::initTurn */
+                    for (int i = 0; i < g_enemy_count; i++) {
+                        Actor *e = &g_enemies[i];
+                        e->recv_last = e->recv_now; e->phys_el_last = e->phys_el_now; e->mag_el_last = e->mag_el_now;
+                        e->recv_now = e->phys_el_now = e->mag_el_now = 0;
+                        plan_enemy_turn(e);
+                    }
+                    g_enemy_cursor = 0;
+                    g_phase_timer = 20;
+                    /* changeNextTurn(2) → exitTurnBegin: la moral que se ve pasa a ser la de ahora; waitChangeTurn →
+                     * exitTurnEnd: baja el enfriamiento de las habilidades; luego initMoraleBarSkill (useNextEnemySkill) */
+                    morale_turn_begin(2);
+                    morale_turn_end();
+                    if (morale_on()) { int ei = morale_next_enemy_skill(); if (ei >= 0) morale_cast(ei); }
+                    script_fire(SC_TURN, NULL);   /* eventos de turno en la fase enemiga */
+                }
+            } else if (!scripting && g_phase == PH_ENEMY && !enemy_busy && !party_busy && --g_phase_timer <= 0) {
+                /* los monstruos actúan uno tras otro, cada uno con todas sus acciones del turno */
+                while (g_enemy_cursor < g_enemy_count) {
+                    Actor *e = &g_enemies[g_enemy_cursor];
+                    if (e->alive && can_act(e) && e->queue_pos < e->queue_len) break;
+                    g_enemy_cursor++;
+                }
+                if (g_enemy_cursor < g_enemy_count) {
+                    Actor *e = &g_enemies[g_enemy_cursor];
+                    const SkillRecord *k = e->queue_skill[e->queue_pos];
+                    Actor *t = e->queue_target[e->queue_pos++];
+                    if (e->ail_t[AIL_CHARM]) {   /* encantado: ataque normal a otro monstruo */
+                        e->queue_pos = e->queue_len;
+                        Actor *other = charm_target(e);
+                        if (other) actor_act(e, other, NULL, 0);
+                    } else if (e->berserk_t) {   /* berserk (68): ataque normal a uno del grupo al azar */
+                        e->queue_pos = e->queue_len;
+                        Actor *foe = random_alive(g_party, PARTY);
+                        if (foe) actor_act(e, foe, NULL, 0);
+                    } else if (k == &GUARD_ACTION) {
+                        guard_act(e);
+                    } else {
+                        if (!t || !t->alive) t = random_alive(g_party, PARTY);
+                        if (!k || (k->area == AREA_SINGLE && k->target == TARGET_ENEMY)) t = provoke(t);
+                        if (t && !actor_act(e, t, k, 0)) actor_act(e, t, NULL, 0);
+                    }
+                    g_phase_timer = 12;
                 } else {
-                    if (!t || !t->alive) t = random_alive(g_party, PARTY);
-                    if (!k || (k->area == AREA_SINGLE && k->target == TARGET_ENEMY)) t = provoke(t);
-                    if (t && !actor_act(e, t, k, 0)) actor_act(e, t, NULL, 0);
+                    g_phase = PH_PLAYER_START;
+                    field_recover(g_enemies, g_enemy_count, FE_TURN_END);   /* termina el turno enemigo */
+                    field_tick(2);
                 }
-                g_phase_timer = 12;
-            } else {
-                g_phase = PH_PLAYER_START;
-                field_recover(g_enemies, g_enemy_count, FE_TURN_END);   /* termina el turno enemigo */
-                field_tick(2);
+            } else if (!scripting && g_phase == PH_PLAYER_START) {
+                g_phase = PH_PLAYER;
+                g_turn++;
+                ch_wave(g_wave, g_turn);
+                ch_turn();
+                morale_turn_begin(1);
+                g_pd_turns++;
+                if (g_pd_turn_dmg > g_pd_max_dmg) g_pd_max_dmg = g_pd_turn_dmg;   /* DMG_RANK_MAX_DAMAGE_TURN */
+                g_pd_turn_dmg = 0;
+                script_fire(SC_TURN, NULL);   /* eventos de turno al empezar el del jugador */
+                end_of_round(g_party, PARTY);
+                end_of_round(g_enemies, g_enemy_count);
+                field_recover(g_party, PARTY, FE_TURN_START);
+                for (int i = 0; i < PARTY; i++) g_party[i].acted = g_party[i].guard = 0;   /* initTurn quita la defensa */
+            } else if (g_phase == PH_WAVE_CLEAR && --g_phase_timer <= 0) {
+                if (g_field_battle) { back_to_field(); sim_leave = 1; break; }
+                g_wave++;
+                load_wave();
+            } else if ((g_phase == PH_VICTORY || g_phase == PH_DEFEAT) && g_phase_timer > 0) {
+                g_phase_timer--;
             }
-        } else if (!scripting && g_phase == PH_PLAYER_START) {
-            g_phase = PH_PLAYER;
-            g_turn++;
-            ch_wave(g_wave, g_turn);
-            ch_turn();
-            morale_turn_begin(1);
-            g_pd_turns++;
-            if (g_pd_turn_dmg > g_pd_max_dmg) g_pd_max_dmg = g_pd_turn_dmg;   /* DMG_RANK_MAX_DAMAGE_TURN */
-            g_pd_turn_dmg = 0;
-            script_fire(SC_TURN, NULL);   /* eventos de turno al empezar el del jugador */
-            end_of_round(g_party, PARTY);
-            end_of_round(g_enemies, g_enemy_count);
-            field_recover(g_party, PARTY, FE_TURN_START);
-            for (int i = 0; i < PARTY; i++) g_party[i].acted = g_party[i].guard = 0;   /* initTurn quita la defensa */
-        } else if (g_phase == PH_WAVE_CLEAR && --g_phase_timer <= 0) {
-            if (g_field_battle) { back_to_field(); continue; }
-            g_wave++;
-            load_wave();
-        } else if ((g_phase == PH_VICTORY || g_phase == PH_DEFEAT) && g_phase_timer > 0) {
-            g_phase_timer--;
         }
+        if (sim_leave) continue;
 
         /* dibujo */
         const MsMission *mission = &g_ms.missions[g_mission];

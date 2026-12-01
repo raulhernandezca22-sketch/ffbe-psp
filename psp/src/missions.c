@@ -20,6 +20,7 @@
 #include "expedition.h"
 #include "vcards.h"
 #include "exchange.h"
+#include "itemset.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +90,8 @@ int g_msg_fast = 0;        /* Dialogue Options → Speed Settings: Auto más rá
 int g_map_fx = 1;          /* Exploration Options → Background Effects */
 int g_battle_fx = 1;       /* Battle Effect Options → Battle Effects */
 int g_auto_keep = 1;       /* → Continuous Auto-Battle */
+int g_battle_speed = 0;    /* ▶ / ▶▶ / ▶▶▶ de la pelea: 0..2 (se guarda en OPT1, opt[5] bits 6-7) */
+int g_repeat_cont = 0;     /* Battle Settings → Repeat Continuation (opt[5] bit 5) */
 int g_auto_lb = 0;         /* → Auto Limit Burst */
 int g_chain_disp = 1;      /* → Chain Damage Multiplier Display */
 int g_status_disp = 1;     /* → Unit Status Effect Display */
@@ -227,6 +230,8 @@ void progress_load(const char *path) {
                 g_battle_fx = !((opt[4] >> 6) & 1);
                 g_auto_keep = !((opt[4] >> 7) & 1);
                 g_auto_lb = (opt[5] >> 1) & 1;
+                g_repeat_cont = (opt[5] >> 5) & 1;
+                g_battle_speed = (opt[5] >> 6) % 3;
                 g_chain_disp = !((opt[5] >> 2) & 1);
                 g_status_disp = !((opt[5] >> 3) & 1);
                 g_world_move = !((opt[5] >> 4) & 1);
@@ -266,7 +271,9 @@ void progress_load(const char *path) {
                 g_friend_points = 0;
             tfa_read(f);                    /* 'TFA1': Clash of Wills */
             library_read(f);                /* 'LIB1': lo registrado en la Library */
-        }
+            if (!itemset_read(f)) itemset_autofill();   /* 'IST1': Item Set (partidas de antes: se llena solo) */
+        } else itemset_autofill();
+        itemset_sanitize();
     }
     fclose(f);
     if (roster_own_migrate()) gacha_tutorial_set();   /* partidas de antes de 'OWN1': se quedan las unidades ya usadas */
@@ -312,7 +319,8 @@ static void progress_write(FILE *f) {
     uint8_t opt[8] = {'O', 'P', 'T', '1',
                       (uint8_t)(g_movie_vertical | g_lb_movie_off << 1 | g_msg_auto << 2 | !g_msg_skip << 3 | g_msg_fast << 4 |
                                 !g_map_fx << 5 | !g_battle_fx << 6 | !g_auto_keep << 7),
-                      (uint8_t)(g_summon_anim_off | g_auto_lb << 1 | !g_chain_disp << 2 | !g_status_disp << 3 | !g_world_move << 4),
+                      (uint8_t)(g_summon_anim_off | g_auto_lb << 1 | !g_chain_disp << 2 | !g_status_disp << 3 | !g_world_move << 4 |
+                                g_repeat_cont << 5 | (g_battle_speed % 3) << 6),
                       (uint8_t)(10 - g_bgm_level),
                       (uint8_t)(10 - g_se_level)};
     fwrite(opt, 1, 8, f);
@@ -347,6 +355,7 @@ static void progress_write(FILE *f) {
     fwrite(&g_friend_points, 4, 1, f);
     tfa_write(f);
     library_write(f);
+    itemset_write(f);
 }
 
 int progress_cleared(uint32_t i) { return g_cleared && i < g_ms.mission_count && (g_cleared[i >> 3] >> (i & 7) & 1); }
