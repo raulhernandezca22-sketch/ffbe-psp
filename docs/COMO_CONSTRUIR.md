@@ -36,6 +36,13 @@ Release o compilado) dentro de `FFBEBATTLE`; cómo pasarla a la PSP o a PPSSPP e
 - `git checkout ... returned non-zero exit status 255` en la etapa sprites (Windows): corregido el 29 nov 2026.
   Actualiza `tools/` (vuelve a bajar el repo o `git pull`) y corre el mismo comando: ahora reintenta, baja en lotes
   chicos y, si algún monstruo de eventos aún no baja, sigue sin él.
+- `[WinError 32] The process cannot access the file` en la etapa sonido, o `FileNotFoundError: [WinError 2]` en
+  la etapa videos (Windows): corregido el 1 dic 2026. Actualiza `tools/` y corre solo esas dos etapas:
+  `python ffbe-psp\tools\build_all.py exvius-offline FFBEBATTLE --etapas sonido,videos`.
+- Desde el 1 dic 2026 el script recuerda qué etapas terminaron (`_trabajo/etapas_hechas.json`): al volver a correr
+  el mismo comando se las salta y empieza en la que falló. `--todo` rehace todo.
+- Para guardar toda la salida en un archivo para un Issue (PowerShell):
+  `python ffbe-psp\tools\build_all.py exvius-offline FFBEBATTLE 2>&1 | Tee-Object -FilePath build_log.txt`
 - `error: unable to read sha1 file of monster_animated/...` en la etapa sprites (Windows): corregido el 30 nov
   2026. Los monstruos de eventos ahora bajan directo por HTTP. Actualiza `tools/` y corre el mismo comando.
 - `json.decoder.JSONDecodeError: Extra data: line 1 column 8` en la etapa batalla: corregido el 30 nov 2026
