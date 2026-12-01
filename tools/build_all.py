@@ -8,7 +8,7 @@ Etapas (en orden; las que ya están hechas se saltan solas porque cada archivo b
   indice   lee el directorio de los paquetes de `REPO/data/latest.json` (repo_fetch.py index)
   mst      baja static/mst_decoded y static/text_decoded (~370 archivos, ~280 MB)
   datos    las tablas que solo necesitan esos datos y el servidor del repo (rank, recipes, quests, morale,
-           unitup, spchal, itemcap, itemset, login, expedition, vcards, exchange, gates, modes, challenges, gacha, tfa)
+           unitup, spchal, itemcap, itemset, leader, login, expedition, vcards, exchange, gates, modes, challenges, gacha, tfa)
            y la Library (library.dat y los fondos de la galería)
   sprites  unidades, monstruos (+ los de eventos del volcado DaddyRaegen/ffbe_asset_dump, con git), fondos y Vision
            Cards; baja ~2.5 GB de .cpk y los deja comprimidos
@@ -77,6 +77,7 @@ def stage_datos(repo, work, out):
     run(tool('build_spchal.py'), m, o('spchal.dat'))
     run(tool('build_itemcaps.py'), m, o('itemcap.dat'))
     run(tool('build_itemset.py'), m, o('itemset.dat'))
+    run(tool('build_leader.py'), m, m, o('leader.dat'))
     run(tool('build_login.py'), os.path.join(s, 'login_calendar.json'), o('login.dat'), '2021-Jun',
         os.path.join(s, 'catchup_bonus.json'))
     run(tool('build_expedition.py'), m, s, o('expedition.dat'))
@@ -434,7 +435,7 @@ def main():
     except (OSError, ValueError):
         hechas = set()
     # archivos que agregaron versiones nuevas del juego: si faltan, su etapa se vuelve a correr aunque esté hecha
-    nuevos = {'datos': ['itemset.dat']}
+    nuevos = {'datos': ['itemset.dat', 'leader.dat']}
     for name in etapas:
         if any(not os.path.exists(os.path.join(a.salida, f)) for f in nuevos.get(name, [])):
             hechas.discard(name)

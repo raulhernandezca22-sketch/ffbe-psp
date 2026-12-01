@@ -23,6 +23,8 @@ PSP-2000 / 3000 / Go con firmware personalizado y para PPSSPP.
 - **Item Set**: los 10 huecos de objetos que se llevan a la pelea, con su tope por objeto (Potion 10, Hi-Potion
   7…), Restock y Reset (MENU → Items → Item Set).
 - **Unidades**: equipo, materia, mejorar, despertar, convertir, vender, confianza (TMR/STMR), Vision Cards.
+- **Grupos**: Party 1..10, líder con su Leader Skill, 30 huecos para guardar y cargar un grupo con su equipo y su
+  esper (Load / Save), y la pantalla antes de salir con el grupo y los objetos del Item Set.
 - **Invocaciones** (estandartes del repo), tiendas, tiendas de intercambio, fabricación, expediciones, Vórtice
   dimensional, Clash of Wills, misiones secundarias, retos, premios diarios, buzón.
 - **Guides** (la Library del juego), **Help** (los 64 tutoriales con imágenes del original) y una guía de
@@ -82,6 +84,8 @@ La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
 |---|---|
 | Menús | Cruceta o stick: moverse (mantener repite) · ✕ aceptar · ○ volver · L / R cambiar de página o pestaña |
 | Batalla | ↑↓ elegir unidad · ✕ atacar (o usar su habilidad lista) · ○ defender · △ habilidades (✕ usar ya, □ dejarla lista) · L objetos (los del Item Set) · □ Limit Burst · R cadena: todos los que faltan actúan escalonados, cada uno con su habilidad lista o atacando · ←→ objetivo · START REPEAT · SELECT AUTO · SELECT + R velocidad · SELECT + L (o L + SELECT) huir · SELECT + START terminar la vuelta |
+| Grupo (Parties) | ↑↓ puesto · ✕ cambiar unidad · □ quitar · △ líder · L / R Party 1..10 · SELECT Load / Save |
+| Antes de salir | ✕ salir · □ editar el grupo · △ Manage Items (Item Set) · L / R Party 1..10 · SELECT Load / Save · ○ volver |
 | Item Set | Cruceta: hueco · ✕ elegir objeto y cantidad (←→ de 1 en 1, ↑↓ de 10 en 10) · □ quitar · △ Restock · START Reset |
 | Mapas | Cruceta o stick: caminar · ✕ hablar / revisar · en exploraciones L + R + START: rendirse |
 | Escenas | ✕ siguiente mensaje · START saltar la escena (si *Skip* está en ON) |

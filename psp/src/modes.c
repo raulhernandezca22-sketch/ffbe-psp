@@ -148,6 +148,7 @@ void modes_read(FILE *f) {
 
 /* ---- grupos aparte (special_party '8' y '11') ---- */
 #include "espers.h"
+#include "partydeck.h"
 extern uint32_t g_party_ids[6];
 extern int g_esper_equipped;
 typedef struct { uint32_t ids[6]; int32_t esper; uint8_t made, pad[3]; } SpParty;   /* 32 B */
@@ -205,7 +206,7 @@ int party_uses(uint32_t id) {
     for (int i = 0; i < 6; i++) if (main[i] == id || g_party_ids[i] == id) return 1;
     for (int k = 0; k < 2; k++)
         for (int i = 0; g_sp[k].made && i < 6; i++) if (g_sp[k].ids[i] == id) return 1;
-    return 0;
+    return deck_uses(id);   /* también los otros grupos de Party 1..10 */
 }
 
 /* tras despertar: la unidad cambia de id en todos los grupos */
@@ -216,6 +217,7 @@ void party_replace(uint32_t from, uint32_t to) {
         if (g_party_ids[i] == from) g_party_ids[i] = to;
         for (int k = 0; k < 2; k++) if (g_sp[k].ids[i] == from) g_sp[k].ids[i] = to;
     }
+    deck_replace(from, to);
 }
 int party_main_esper(void) { return g_party_kind ? g_main_esper : g_esper_equipped; }
 

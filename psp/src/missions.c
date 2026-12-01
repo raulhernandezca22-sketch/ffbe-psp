@@ -21,6 +21,7 @@
 #include "vcards.h"
 #include "exchange.h"
 #include "itemset.h"
+#include "partydeck.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -272,7 +273,8 @@ void progress_load(const char *path) {
             tfa_read(f);                    /* 'TFA1': Clash of Wills */
             library_read(f);                /* 'LIB1': lo registrado en la Library */
             if (!itemset_read(f)) itemset_autofill();   /* 'IST1': Item Set (partidas de antes: se llena solo) */
-        } else itemset_autofill();
+            deck_read(f);                   /* 'DCK1' + 'PRG1': Party 1..10 y los huecos de Load / Save */
+        } else { itemset_autofill(); deck_init_from_party(); }
         itemset_sanitize();
     }
     fclose(f);
@@ -356,6 +358,7 @@ static void progress_write(FILE *f) {
     tfa_write(f);
     library_write(f);
     itemset_write(f);
+    deck_write(f);
 }
 
 int progress_cleared(uint32_t i) { return g_cleared && i < g_ms.mission_count && (g_cleared[i >> 3] >> (i & 7) & 1); }

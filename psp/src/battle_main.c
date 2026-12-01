@@ -81,6 +81,7 @@
 #include "battlefx.h"
 #include "itemset.h"
 #include "battlerep.h"
+#include "partydeck.h"
 
 PSP_MODULE_INFO("FFBE PSP Batalla", 0, 0, 4);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -374,6 +375,8 @@ static uint32_t g_pick_entry;   /* habilidad del menú que espera aliado (para R
 static int g_battle_item_count;
 extern int g_battle_speed, g_repeat_cont;   /* missions.c (save.dat OPT1): velocidad de la pelea, Repeat Continuation */
 static int g_repeat_on;                     /* REPEAT continuo (con Repeat Continuation ON) */
+static int g_ready = -1;                    /* misión de la pantalla antes de salir (ReadyForMissionScene), −1 = no */
+static void ready_open(int mission);
 static void rep_rec(const Actor *u, int kind, uint32_t id, const Actor *t);
 static const SkillRecord *g_salve;        /* 28: la lista de objetos es para esta habilidad (a todos los aliados) */
 static const SkillRecord *g_pick_salve;   /* 48 / 50: habilidad cuyo MP se paga al elegir el aliado */
@@ -1108,9 +1111,13 @@ static int full_stats(uint32_t id, StatRecord *out, Actor *extras) {
     }
     /* BattleUnitPassive::get*UpPer: tope 400 %, 600 % en unidades NV+ (UnitMst::isNvp: NvType == 2) */
     int cap = passives_nv_type(id) == 2 ? 600 : 400;
+    /* Leader Skill del líder del grupo (partydeck.c).  Aproximación: va aparte del tope de las pasivas y se suma
+     * sobre la estadística base, como ellas (el original lo guarda en LeaderSkillPassive). */
+    int lsp[6] = {0};
+    leader_party_bonus(id, morale_on(), lsp);
     for (int i = 0; i < 6; i++) {
         int p = pct[i] > cap ? cap : pct[i];
-        int64_t unit = (int64_t)base[i] + (int64_t)base[i] * p / 100 + flat[i];
+        int64_t unit = (int64_t)base[i] + (int64_t)base[i] * p / 100 + (int64_t)base[i] * lsp[T1[i]] / 100 + flat[i];
         int64_t gear = equip[i];   /* getTotalAtk: equipo × (1 + doble mano %) × (1 + doble empuñadura %) */
         if (i == 2) gear += gear * (dh[0] > 400 ? 400 : dh[0]) / 100;
         if (i == 4) gear += gear * (dh[1] > 400 ? 400 : dh[1]) / 100;
@@ -1125,9 +1132,12 @@ static int full_stats(uint32_t id, StatRecord *out, Actor *extras) {
  * la unidad, su nivel o su equipo. */
 static int cached_stats(uint32_t unit, StatRecord *out) {
     static StatRecord st;
-    static uint32_t key[12];
+    static uint32_t key[14];
     static int ok;
-    uint32_t now[12];
+    uint32_t now[14];
+    int lsp[6] = {0};
+    now[12] = g_party_ids[deck_leader_slot()];   /* la Leader Skill cambia si cambia el líder o el grupo */
+    now[13] = (uint32_t)leader_party_bonus(unit, morale_on(), lsp);
     now[0] = unit;
     now[1] = (uint32_t)roster_level(unit);
     memcpy(now + 2, unit_equipment(unit), 6 * sizeof(uint32_t));
@@ -6526,7 +6536,7 @@ static void menu_input(unsigned int pressed) {
             if (esper < 0 && mode_locked(level_raw(3, *sel), &why)) say(why);
             else if (esper < 0 && tfa_season_of_mission(g_ms.missions[level_raw(3, *sel)].id, NULL) >= 0)
                 tfa_open_prep(level_raw(3, *sel));   /* Clash of Wills: nivel y gambits antes de empezar */
-            else if (esper < 0) start_mission(level_raw(3, *sel));
+            else if (esper < 0) ready_open(level_raw(3, *sel));   /* antes de salir: grupo y objetos */
             else if (!need) say("Obtain this esper first");
             else say("The esper must be at max level");
         }
@@ -6978,6 +6988,137 @@ static uint32_t party_cursor_id(void) {
     return g_roster_count ? battledata_unit_at(g_roster_list[g_list_sel])->id : 0;
 }
 
+static int text_wrap(int x, int y, uint32_t color, const char *text, float w, float k, int lines, int step);
+/* ---- Load / Save de grupos (PartyRegisterListLoadScene / ...SaveScene y sus ventanas de confirmar; reglas en
+ * partydeck.c).  Textos de F_TEXT_TEXT_EN PARTY_REGISTER_SLOT_* y PARTY_SLOT_*_CAUTION_TEXT, sin los colores.
+ * Forzado por la PSP: primero se elige Load o Save (en el original son dos botones) y la lista es de una columna. */
+static int g_reg_ui, g_reg_save, g_reg_sel, g_reg_top;   /* g_reg_ui: 0 cerrado, 1 Load / Save, 2 lista, 3 ¿seguro?, 4 aviso */
+static char g_reg_msg[200];
+
+static void reg_open(void) {
+    if (g_party_kind) { say("Party slots are for the normal party"); return; }
+    g_reg_ui = 1;
+    g_reg_sel = g_reg_top = 0;
+}
+
+/* devuelve 1 si la ventana está abierta (y se comió los botones) */
+static int reg_input(unsigned int pressed) {
+    if (!g_reg_ui) return 0;
+    if (g_reg_ui == 1) {
+        if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_UP | PSP_CTRL_DOWN)) g_reg_save ^= 1;
+        if (pressed & PSP_CTRL_CROSS) g_reg_ui = 2;
+        if (pressed & PSP_CTRL_CIRCLE) g_reg_ui = 0;
+    } else if (g_reg_ui == 2) {
+        if (pressed & PSP_CTRL_DOWN) g_reg_sel = (g_reg_sel + 1) % REG_SLOTS;
+        if (pressed & PSP_CTRL_UP) g_reg_sel = (g_reg_sel + REG_SLOTS - 1) % REG_SLOTS;
+        if (pressed & PSP_CTRL_RIGHT) g_reg_sel = g_reg_sel + 7 < REG_SLOTS ? g_reg_sel + 7 : REG_SLOTS - 1;
+        if (pressed & PSP_CTRL_LEFT) g_reg_sel = g_reg_sel > 7 ? g_reg_sel - 7 : 0;
+        if (g_reg_sel < g_reg_top) g_reg_top = g_reg_sel;
+        if (g_reg_sel >= g_reg_top + 7) g_reg_top = g_reg_sel - 6;
+        if (pressed & PSP_CTRL_CROSS) {
+            int any = 0;
+            for (int i = 0; i < PARTY; i++) any |= g_party_ids[i] != 0;
+            if (!g_reg_save && !regslot_at(g_reg_sel)->used) say("That slot is empty");
+            else if (g_reg_save && !any) {
+                snprintf(g_reg_msg, sizeof(g_reg_msg), "Save could not be completed due to no unit set in party.");
+                g_reg_ui = 4;
+            } else g_reg_ui = 3;
+        }
+        if (pressed & PSP_CTRL_CIRCLE) g_reg_ui = 1;
+    } else if (g_reg_ui == 3) {
+        if (pressed & PSP_CTRL_CROSS) {
+            if (g_reg_save) {
+                regslot_save(g_reg_sel);
+                snprintf(g_reg_msg, sizeof(g_reg_msg), "Saved to SLOT #%d.", g_reg_sel + 1);
+            } else {
+                int diff = 0;
+                if (!regslot_load(g_reg_sel, &diff))
+                    snprintf(g_reg_msg, sizeof(g_reg_msg), "There were no units that could be loaded from SLOT #%d.", g_reg_sel + 1);
+                else if (diff)
+                    snprintf(g_reg_msg, sizeof(g_reg_msg),
+                             "SLOT #%d was loaded, but there is a unit or piece of equipment that differs from when saved.", g_reg_sel + 1);
+                else snprintf(g_reg_msg, sizeof(g_reg_msg), "SLOT #%d was loaded into Party %d.", g_reg_sel + 1, g_deck_active + 1);
+                load_party();
+            }
+            save_game();
+            g_reg_ui = 4;
+        }
+        if (pressed & PSP_CTRL_CIRCLE) g_reg_ui = 2;
+    } else if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) g_reg_ui = 0;
+    return 1;
+}
+
+static void draw_reg(void) {
+    if (!g_reg_ui) return;
+    char t[80];
+    if (g_reg_ui == 1) {
+        ui_window(140, 90, 200, 80);
+        render_text_scaled(152, 100, 0xffffffff, "Party slots", 0.85f);
+        for (int k = 0; k < 2; k++) {
+            float x = 152 + k * 94;
+            ui_named(k == g_reg_save ? "button_middle_long2" : "button_middle_long1", x, 120, 86, 24);
+            render_text_scaled((int)x + 22, 127, k == g_reg_save ? 0xffffffff : 0xff909090, k ? "Save" : "Load", 0.9f);
+        }
+        render_text_scaled(152, 152, 0xffa0a0a0, "<> choose  X OK  O close", 0.7f);
+        return;
+    }
+    ui_window(60, 10, 360, 252);
+    render_text_scaled(72, 18, 0xff60e0ff, g_reg_save ? "Save a Party" : "Load a Party", 0.9f);
+    render_text_scaled(72, 31, 0xffc0c0c0, g_reg_save ? "Please choose a slot to save your party."
+                                                       : "Please choose a slot from which to load a party.", 0.68f);
+    for (int r = 0; r < 7 && g_reg_top + r < REG_SLOTS; r++) {
+        int i = g_reg_top + r;
+        const RegSlot *sl = regslot_at(i);
+        float y = 44 + r * 28;
+        ui_named(i == g_reg_sel ? "button_middle_long2" : "button_middle_long1", 68, y, 344, 26);
+        snprintf(t, sizeof(t), "SLOT #%d", i + 1);
+        render_text_scaled(76, (int)y + 8, 0xffffffff, t, 0.8f);
+        if (!sl->used) { render_text_scaled(150, (int)y + 8, 0xff808080, "(empty)", 0.8f); continue; }
+        for (int k = 0; k < PARTY; k++) {
+            if (!sl->ids[k]) continue;
+            unit_icon(sl->ids[k], 140 + k * 44, y + 2, 0.45f, 0xffffffff);
+            if (k == sl->leader) render_text_scaled(140 + k * 44 + 24, (int)y + 1, 0xff40e0ff, "L", 0.7f);
+        }
+    }
+    render_text_scaled(72, 242, 0xffa0a0a0, "X choose  O back", 0.7f);
+    if (g_reg_ui == 3 || g_reg_ui == 4) {
+        ui_window(90, 80, 300, 110);
+        if (g_reg_ui == 4) text_wrap(104, 94, 0xffffffff, g_reg_msg, 272, 0.75f, 5, 11);
+        else if (g_reg_save) {
+            snprintf(g_reg_msg, sizeof(g_reg_msg), "Would you like to save your party to SLOT #%d? If there is already data "
+                     "saved, it will be overwritten.", g_reg_sel + 1);
+            text_wrap(104, 92, 0xffffffff, g_reg_msg, 272, 0.75f, 3, 11);
+            text_wrap(104, 128, 0xffffe060, "Units are saved with their equipment and esper. Selling, awakening or "
+                      "enhancing them leaves those pieces off when loaded.", 272, 0.65f, 4, 9);
+        } else {
+            snprintf(g_reg_msg, sizeof(g_reg_msg), "Would you like to load the party from SLOT #%d into Party %d?",
+                     g_reg_sel + 1, g_deck_active + 1);
+            text_wrap(104, 92, 0xffffffff, g_reg_msg, 272, 0.75f, 3, 11);
+            text_wrap(104, 128, 0xffffe060, "The saved units come with their equipment and esper. Selling, awakening or "
+                      "enhancing them leaves those pieces off.", 272, 0.65f, 4, 9);
+        }
+        render_text_scaled(104, 176, 0xffa0a0a0, g_reg_ui == 4 ? "X OK" : "X yes   O no", 0.72f);
+    }
+}
+
+/* «No Equipment»: la unidad no lleva ninguna pieza */
+static int no_equipment(uint32_t u) {
+    const uint32_t *eq = unit_equipment(u);
+    for (int s = 0; s < EQUIP_SLOTS; s++) if (eq[s]) return 0;
+    return 1;
+}
+
+/* La Leader Skill del líder: nombre y descripción (MST_ABILITY_NAME / SHORTDESCRIPTION de su habilidad) */
+static void draw_leader_skill(float x, float y, float w, int lines) {
+    uint32_t leader = g_party_ids[deck_leader_slot()];
+    const char *name = leader ? leader_name(leader) : NULL;
+    ui_named("battle_title_base_dotblue", x, y, w, 12);
+    render_text_scaled((int)x + 4, (int)y + 2, 0xffffe060, "LS", 0.72f);
+    if (!name) { render_text_scaled((int)x + 22, (int)y + 2, 0xffa0a0a0, "No Leader Skill", 0.72f); return; }
+    render_text_scaled((int)x + 22, (int)y + 2, 0xffffffff, name, 0.72f);
+    text_wrap((int)x + 4, (int)y + 14, 0xffd0d0d0, leader_desc(leader), w - 8, 0.6f, lines, 8);
+}
+
 static void open_equip(void);
 static void open_spchal(void);
 static void spchal_input(unsigned int pressed);
@@ -6994,15 +7135,28 @@ static void close_party_menu(void) {
     char path[300];
     join(path, sizeof(path), "save.dat");
     progress_save(path);
-    int from_menu = g_party_kind != 0;   /* el grupo aparte se abre desde la lista de misiones */
+    int from_menu = g_party_kind != 0 || g_ready >= 0;   /* el grupo aparte y la pantalla antes de salir */
     party_switch(0);
+    if (g_ready >= 0) {   /* de vuelta a la pantalla antes de salir, con el grupo de esa misión */
+        int d = dungeon_of_mission(g_ready);
+        party_switch(d >= 0 ? party_kind_of_dungeon(g_ms.dungeons[d].id) : 0);
+    }
     load_party();
     g_mode = from_menu ? MODE_MENU : MODE_HOME;
 }
 
 static void party_input(unsigned int pressed) {
+    if (reg_input(pressed)) return;
     uint32_t before = party_cursor_id();
     if (g_party_focus == 0) {
+        if (!g_party_kind && (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))) {   /* Party 1..10 */
+            deck_select((g_deck_active + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : DECKS - 1)) % DECKS);
+            load_party();
+        }
+        if (pressed & PSP_CTRL_TRIANGLE) {   /* líder (member_type 1) */
+            if (g_party_ids[g_party_slot]) { deck_set_leader(g_party_slot); g_party_leader = g_party_slot; }
+        }
+        if (!g_party_kind && (pressed & PSP_CTRL_SELECT)) { reg_open(); return; }
         if (pressed & PSP_CTRL_DOWN) g_party_slot = (g_party_slot + 1) % PARTY;
         if (pressed & PSP_CTRL_UP) g_party_slot = (g_party_slot + PARTY - 1) % PARTY;
         if ((pressed & PSP_CTRL_SQUARE) && g_party_ids[g_party_slot]) {   /* quitar del grupo (queda al menos uno) */
@@ -7079,6 +7233,8 @@ static void draw_party_menu(const RenderOptions *options) {
         int tx = unit_icon(g_party_ids[i], 3, y - 1, 0.5f, 0xffffffff) ? 34 : 6;
         render_textf(tx, y, selected ? 0xff60e0ff : 0xffffffff, "%.13s", u ? u->name : "?");
         render_textf(tx + 4, y + 10, 0xffa0a0a0, "%d* Lv %d", g ? g->rarity : 0, roster_level(g_party_ids[i]));
+        if (i == deck_leader_slot()) render_text_scaled(120, y - 1, 0xff40e0ff, "LEAD", 0.65f);
+        if (no_equipment(g_party_ids[i])) render_text_scaled(102, y + 11, 0xff6060ff, "No Equip", 0.6f);
     }
     if (g_preview_loaded && g_party_focus) {
         g_preview_player.unit = &g_preview;
@@ -7101,7 +7257,13 @@ static void draw_party_menu(const RenderOptions *options) {
          * más juntos, y la ayuda en la barra. */
         const float X = 158;
         ui_named("unit_partybg_top", X, 2, 320, 28);
-        render_text((int)X + 222, 12, 0xffffffff, g_party_kind == 8 ? "Visions" : g_party_kind == 11 ? "Clash" : "Party 1");
+        char dn[24];
+        snprintf(dn, sizeof(dn), "Party %d", g_deck_active + 1);
+        render_text((int)X + 214, 12, 0xffffffff, g_party_kind == 8 ? "Visions" : g_party_kind == 11 ? "Clash" : dn);
+        if (!g_party_kind) {
+            ui_named("arrow_large_l", X + 196, 9, 12, 14);
+            ui_named("arrow_large_r", X + 290, 9, 12, 14);
+        }
         ui_named("unit_partybg_summon", X, 30, 320, 150);
         ui_named("unit_partybg_bottom", X, 180, 320, 8);
         for (int i = 0; i < PARTY; i++) {
@@ -7115,7 +7277,13 @@ static void draw_party_menu(const RenderOptions *options) {
                 render_unit(a->fbu, anim_current(&a->player), px + 27, 121, a->zoom * 0.75f, &o);
             } else if (!g_party_ids[i]) render_text((int)px + 18, 100, 0xff808080, "-");
             if (i == g_party_slot) ui_named("common_arrow_select", px + 8, 128, 12, 12);   /* bajo el pedestal */
+            int lsp[6];
+            if (g_party_ids[i] && i == deck_leader_slot()) render_text_scaled((int)px + 4, 64, 0xff40e0ff, "LEADER", 0.6f);
+            else if (g_party_ids[i] && leader_party_bonus(g_party_ids[i], 0, lsp))
+                render_text_scaled((int)px + 14, 64, 0xffffe060, "LS", 0.65f);   /* le toca la Leader Skill */
+            if (g_party_ids[i] && no_equipment(g_party_ids[i])) render_text_scaled((int)px + 2, 138, 0xff6060ff, "No Equipment", 0.55f);
         }
+        draw_leader_skill(X, 32, 320, 2);
         uint32_t sid = g_party_ids[g_party_slot];
         if (sid) {
             const StatRecord *su = battledata_unit(sid);
@@ -7123,8 +7291,10 @@ static void draw_party_menu(const RenderOptions *options) {
             unit_status_frame(sid, X + 96, 192);
             unit_icon(sid, X + 20, 200, 1.0f, 0xffffffff);
         } else render_text((int)X + 6, 152, 0xff808080, "(empty slot)");
-        render_text(6, 196, 0xffa0a0a0, g_party_kind ? "X change unit\n[] remove\nSELECT equipment\nO quests" : "X change unit\n[] remove\nO home");
-        render_textf(6, 254, 0xff808080, "%d units", g_roster_count);
+        render_text(6, 176, 0xffa0a0a0, g_party_kind ? "X change unit\n[] remove\n/\\ leader\nSELECT equipment\nO quests"
+                                                     : "X change unit\n[] remove\n/\\ leader\nL/R party\nSELECT load/save\nO home");
+        render_textf(6, 258, 0xff808080, "%d units", g_roster_count);
+        draw_reg();
         return;
     }
     /* lista de unidades (UnitListScene): la rejilla de unit_icon con el nivel encima; la elegida con su marco */
@@ -9910,7 +10080,7 @@ static void item_set_input(unsigned int pressed) {
     if ((pressed & PSP_CTRL_SQUARE) && cur->id) itemset_put(g_is_slot, 0, 0);   /* quitar: vuelve a la bolsa */
     if (pressed & PSP_CTRL_TRIANGLE) say(itemset_restock() ? "Restocked" : "Nothing to restock");
     if ((pressed & PSP_CTRL_START) && itemset_active()) g_is_mode = 3;
-    if (pressed & PSP_CTRL_CIRCLE) go_home();
+    if (pressed & PSP_CTRL_CIRCLE) { if (g_ready >= 0) g_mode = MODE_MENU; else go_home(); }   /* Manage Items: de vuelta */
 }
 
 static void item_set_icon(uint32_t id, float x, float y, float size) {
@@ -10040,7 +10210,108 @@ static void items_screen_input(unsigned int pressed) {
         if (g_it_sel < g_it_top) g_it_top = g_it_sel - g_it_sel % 2;
         if (g_it_sel >= g_it_top + 10) g_it_top = g_it_sel - g_it_sel % 2 - 8;
     }
-    if (pressed & PSP_CTRL_CIRCLE) go_home();
+    if (pressed & PSP_CTRL_CIRCLE) { if (g_ready >= 0) g_mode = MODE_MENU; else go_home(); }
+}
+
+/* ---- Antes de salir (ReadyForMissionScene, layout_mission_start_*.csv): el grupo con sus flechas para cambiar de
+ * grupo, Load / Save, la Leader Skill, los objetos del Item Set (setLayoutCarryItemList) con «Manage Items» y el
+ * botón de salir.  Forzado por la PSP: no hay energía ni compañero (el grupo es de 6); el grupo a la izquierda y
+ * los objetos a la derecha; Autoplay Settings y el esper por unidad no están. */
+static void ready_open(int mission) {
+    int d = dungeon_of_mission(mission);
+    g_ready = mission;
+    g_reg_ui = 0;
+    party_switch(d >= 0 ? party_kind_of_dungeon(g_ms.dungeons[d].id) : 0);
+    load_party();
+}
+
+static void ready_close(void) {
+    g_ready = -1;
+    g_reg_ui = 0;
+    if (g_party_kind) party_switch(0);
+    load_party();
+}
+
+static void ready_input(unsigned int pressed) {
+    if (reg_input(pressed)) return;
+    if (!g_party_kind && (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER))) {
+        deck_select((g_deck_active + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : DECKS - 1)) % DECKS);
+        load_party();
+    }
+    if (pressed & PSP_CTRL_CROSS) {   /* salir */
+        int m = g_ready;
+        g_ready = -1;
+        save_game();
+        start_mission(m);
+        if (g_mode == MODE_MENU) g_ready = m;   /* no se pudo (unidad de expedición…): sigue aquí */
+        return;
+    }
+    if (pressed & PSP_CTRL_SQUARE) { open_party_menu(); return; }   /* editar el grupo */
+    if (pressed & PSP_CTRL_TRIANGLE) {   /* Manage Items */
+        g_mode = MODE_ITEMS;
+        g_it_tab = IT_SET;
+        g_is_mode = 0;
+        g_it_sel = g_it_top = 0;
+        return;
+    }
+    if ((pressed & PSP_CTRL_SELECT) && !g_party_kind) { reg_open(); return; }
+    if (pressed & PSP_CTRL_CIRCLE) ready_close();
+}
+
+static void draw_ready(void) {
+    const MsMission *ms = &g_ms.missions[g_ready];
+    char t[64];
+    if (g_bg) { render_background(g_bg); render_rect(0, 0, SCREEN_W, SCREEN_H, 0xa0000000); }
+    ui_window(0, 0, SCREEN_W, 26);
+    render_text(8, 8, 0xffffffff, ms->name);
+    snprintf(t, sizeof(t), "Battles %u", (unsigned)ms->waves);
+    render_text_scaled((int)(SCREEN_W - 10 - render_text_width(t) * 0.8f), 9, 0xffc0c0c0, t, 0.8f);
+    /* grupo */
+    ui_window(0, 28, 300, 212);
+    snprintf(t, sizeof(t), "Party %d", g_deck_active + 1);
+    render_text(32, 34, 0xff60e0ff, g_party_kind == 8 ? "Visions Party" : g_party_kind == 11 ? "Clash Party" : t);
+    if (!g_party_kind) {
+        ui_named("arrow_large_l", 12, 32, 12, 14);
+        ui_named("arrow_large_r", 100, 32, 12, 14);
+        render_text_scaled(196, 36, 0xffa0a0a0, "SELECT Load / Save", 0.65f);
+    }
+    for (int i = 0; i < PARTY; i++) {
+        float y = 50 + i * 26;
+        uint32_t id = g_party_ids[i];
+        render_rect(6, (int)y, 288, 24, 0x60000000);
+        if (!id) { render_text_scaled(40, (int)y + 7, 0xff808080, "(empty)", 0.8f); continue; }
+        const StatRecord *u = battledata_unit(id);
+        unit_icon(id, 8, y + 1, 0.45f, 0xffffffff);
+        render_text_scaled(36, (int)y + 2, 0xffffffff, u ? u->name : "?", 0.8f);
+        snprintf(t, sizeof(t), "Lv %d", roster_level(id));
+        render_text_scaled(36, (int)y + 13, 0xffa0a0a0, t, 0.7f);
+        int lsp[6];
+        if (i == deck_leader_slot()) render_text_scaled(196, (int)y + 2, 0xff40e0ff, "LEADER", 0.65f);
+        else if (leader_party_bonus(id, 0, lsp)) render_text_scaled(196, (int)y + 2, 0xffffe060, "LS", 0.65f);
+        if (no_equipment(id)) render_text_scaled(196, (int)y + 13, 0xff6060ff, "No Equipment", 0.62f);
+    }
+    draw_leader_skill(4, 208, 292, 2);
+    /* objetos (el Item Set) */
+    ui_window(302, 28, 178, 212);
+    snprintf(t, sizeof(t), "Items  %d/%d", itemset_active(), ITEMSET_SLOTS);
+    render_text_scaled(310, 34, 0xff60e0ff, t, 0.8f);
+    for (int i = 0; i < ITEMSET_SLOTS; i++) {
+        const ItemSetSlot *sl = itemset_slot(i);
+        float x = 308 + (i % 2) * 84, y = 50 + (i / 2) * 30;
+        render_rect((int)x, (int)y, 80, 28, 0x60000000);
+        if (!sl->id) continue;
+        item_set_icon(sl->id, x + 2, y + 2, 24);
+        snprintf(t, sizeof(t), "x%d", sl->count);
+        render_text_scaled((int)x + 32, (int)y + 9, sl->count ? 0xffffffa0 : 0xff6060ff, t, 0.8f);
+    }
+    snprintf(t, sizeof(t), "Esper: %.20s", g_esper_equipped >= 0 && esper_obtained(g_esper_equipped) ? esper_at(g_esper_equipped)->name : "(none)");
+    render_text_scaled(310, 204, 0xffc0c0c0, t, 0.72f);
+    render_text_scaled(310, 220, 0xffa0a0a0, "/\\ Manage Items", 0.72f);
+    /* botones */
+    render_rect(0, 242, SCREEN_W, 30, 0xc0000000);
+    render_text_scaled(8, 247, 0xff60e0ff, "X Depart", 0.85f);
+    render_text_scaled(90, 248, 0xffe0e0e0, "[] Party   /\\ Items   L/R Party 1-10   SEL Load/Save   O Back", 0.72f);
+    draw_reg();
 }
 
 /* ---- Library («Guides»: LibraryTopScene y sus guías; library.c, tools/build_library.py).
@@ -12650,6 +12921,8 @@ int main(int argc, char *argv[]) {
     MEMLOG("items_caps_load");
     join(path, sizeof(path), "itemset.dat");   /* cuántos caben de cada objeto en el Item Set (CarryMaxNum) */
     itemset_load_max(path);
+    join(path, sizeof(path), "leader.dat");    /* Leader Skills y categorías de las unidades */
+    leader_load(path);
     join(path, sizeof(path), "exchange.dat");
     exchange_load(path);
     MEMLOG("exchange_load");
@@ -13269,10 +13542,12 @@ int main(int argc, char *argv[]) {
         }
         if (g_mode == MODE_MENU) {
             if (have_missions && have_data && !g_menu_live) { gates_refresh(); g_menu_live = 1; }
-            if (have_missions && have_data) menu_input(pressed);
+            if (have_missions && have_data) { if (g_ready >= 0) ready_input(pressed); else menu_input(pressed); }
             render_begin(0xff201010);
             if (!have_missions || !have_data)
                 render_text(20, 120, 0xff6060ff, !have_data ? "Falta battle.dat (v5)" : "Falta missions.dat");
+            else if (g_ready >= 0)
+                draw_ready();
             else
                 draw_mission_menu();
             if (g_message_timer > 0) {
