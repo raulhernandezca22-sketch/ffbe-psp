@@ -82,6 +82,7 @@
 #include "itemset.h"
 #include "battlerep.h"
 #include "partydeck.h"
+#include "unitpts.h"
 
 PSP_MODULE_INFO("FFBE PSP Batalla", 0, 0, 4);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -1132,10 +1133,16 @@ static int full_stats(uint32_t id, StatRecord *out, Actor *extras) {
  * la unidad, su nivel o su equipo. */
 static int cached_stats(uint32_t unit, StatRecord *out) {
     static StatRecord st;
-    static uint32_t key[14];
+    static uint32_t key[15];
     static int ok;
-    uint32_t now[14];
+    uint32_t now[15];
     int lsp[6] = {0};
+    {   /* y los pots de Stat Boost */
+        const uint16_t *pp = unitpts_pots(unit);
+        uint32_t h = 2166136261u;
+        for (int i = 0; i < 6; i++) h = (h ^ pp[i]) * 16777619u;
+        now[14] = h;
+    }
     now[12] = g_party_ids[deck_leader_slot()];   /* la Leader Skill cambia si cambia el líder o el grupo */
     now[13] = (uint32_t)leader_party_bonus(unit, morale_on(), lsp);
     now[0] = unit;
@@ -8629,17 +8636,31 @@ static void gacha_input(unsigned int pressed) {
 static int g_un_tab, g_un_sel, g_un_top, g_un_confirm;
 static uint32_t g_un_base, g_un_mat[5];
 static int g_un_nmat;
-static const char *UN_TAB[6] = {"Enhance", "Awaken", "EX", "Convert", "Sell", "Cards"};
-#define UN_TABS 6
+/* 6 = Enhance con puntos (v0.1.93); 0 = la fusión de antes, que sigue para las copias, los moogles y la confianza */
+static const char *UN_TAB[7] = {"Fusion", "Awaken", "EX", "Convert", "Sell", "Cards", "Enhance"};
+#define UN_TABS 7
+static const int UN_ORDER[UN_TABS] = {6, 0, 1, 2, 3, 4, 5};
+static int g_up_edit;
+static void up_reset(void);
+static void up_auto_convert(void);
+static int un_tab_step(int tab, int dir) {
+    int o = 0;
+    while (o < UN_TABS && UN_ORDER[o] != tab) o++;
+    return UN_ORDER[(o + dir + UN_TABS) % UN_TABS];
+}
 #define UN_COLS 5
 #define UN_ROWS 4
 
 static void open_units_up(void) {
     roster_list_refresh();
     g_mode = MODE_UNITS;
-    g_un_tab = g_un_confirm = 0;
+    g_un_tab = 6;
+    g_un_confirm = 0;
     g_un_base = 0;
     g_un_nmat = 0;
+    g_up_edit = 0;
+    up_reset();
+    up_auto_convert();
 }
 
 /* copias que se pueden gastar: las que hay menos la del grupo y la base elegida y las ya puestas de material */
@@ -8666,6 +8687,7 @@ static void un_consume(uint32_t id) {
     for (int s = 0; s < 4; s++) if (unit_materia(id)[s]) materia_set(id, s, 0);
     roster_set_exp(id, 0);
     trust_clear(id);
+    unitpts_clear(id);
     { int c = vc_of_unit(id); if (c >= 0) vc_at(c)->unit = 0; }   /* su Vision Card vuelve a la lista */
     vc_slot_lock(id);   /* y su Master's Card se pierde (UNIT_MIX_CONFIRM_MATERIAL_MASTER_CARD) */
 }
@@ -8726,6 +8748,7 @@ static void un_awaken(uint32_t from) {
     for (int s = 0; s < 4; s++) if (ma[s]) materia_set(from, s, 0);
     roster_set_exp(from, 0);
     trust_move(from, to);
+    unitpts_move(from, to);   /* los pots y MAX STATS siguen a la unidad (renew_unit_instance) */
     int mc_back = vc_move_unit(from, to, roster_owned(from) > 0, un_is_nv(to));
     if (mc_back) inv_add(VC_SLOT_ITEM, 1);   /* «awakened to NV, so the items listed below will be returned» */
     {   /* _awaken_unit: a NV el EX empieza en 0; de NV a NV+ se queda */
@@ -9119,15 +9142,240 @@ static int vc_tab_input(unsigned int pressed) {
     return 0;
 }
 
+/* ---- Enhance (UnitEnhanceStatusUpContents de v0.1.93): Level Up con puntos de EXP, Stat Boost (pots) y MAX STATS
+ * con sus puntos, y Bulk Enhancement (todo al máximo que alcance). Reglas en unitpts.c (unit_use_point del repo).
+ * Forzado por la PSP: una lista de 7 filas con la cruceta (← / → suman o quitan lo de un toque: 100 HP, 20 MP, 10 el
+ * resto, o un nivel), △ cambia Stat Boost / MAX STATS, □ pone la fila al máximo y SELECT hace Bulk; el banco de la
+ * serie se gasta antes que el común (el original deja elegir); el LB no se sube porque la PSP ya usa su nivel máximo
+ * (los puntos de LB se guardan). */
+static int g_up_row, g_up_mode, g_up_lv;
+static uint32_t g_up_plan[PT_COUNT];
+#define UP_ROWS 7
+
+static void up_reset(void) {
+    memset(g_up_plan, 0, sizeof(g_up_plan));
+    g_up_lv = 0;
+}
+
+static uint32_t up_exp_need(uint32_t id, int lv) {
+    const UnitGrowth *g = battledata_growth(id);
+    if (!g || lv <= roster_level(id)) return 0;
+    uint32_t to = battledata_exp_for(g->exp_pattern, lv), have = roster_exp(id);
+    return to > have ? to - have : 0;
+}
+
+/* lo que aún cabe en la fila contando lo planeado de MAX STATS (los pots usan el tope nuevo) */
+static uint32_t up_room(uint32_t id, int type) {
+    uint32_t r = unitpts_room(id, type);
+    if (type >= PT_POT && type < PT_DOOR) r += g_up_plan[PT_DOOR + type - PT_POT];
+    return r;
+}
+
+static uint32_t up_max(uint32_t id, int type) {
+    uint32_t a = unitpts_avail(id, type), r = up_room(id, type);
+    return a < r ? a : r;
+}
+
+/* nivel más alto que alcanzan los puntos de EXP */
+static int up_max_level(uint32_t id) {
+    const UnitGrowth *g = battledata_growth(id);
+    int lv = roster_level(id);
+    if (!g) return lv;
+    uint32_t a = unitpts_avail(id, PT_EXP);
+    while (lv < g->max_level && up_exp_need(id, lv + 1) <= a) lv++;
+    return lv;
+}
+
+static int up_type(int row) { return row == 0 ? PT_EXP : (g_up_mode ? PT_DOOR : PT_POT) + row - 1; }
+
+static void up_fix(uint32_t id) {   /* al cambiar MAX STATS, los pots planeados pueden pasar del tope */
+    for (int i = 0; i < 6; i++) {
+        uint32_t m = up_max(id, PT_POT + i);
+        if (g_up_plan[PT_POT + i] > m) g_up_plan[PT_POT + i] = m;
+    }
+}
+
+static void up_bulk(uint32_t id) {   /* enhanceBulkStatus: nivel y las 6 estadísticas del modo al máximo */
+    g_up_lv = up_max_level(id);
+    for (int i = 0; i < 6; i++) g_up_plan[PT_DOOR + i] = g_up_mode ? up_max(id, PT_DOOR + i) : g_up_plan[PT_DOOR + i];
+    for (int i = 0; i < 6; i++) g_up_plan[PT_POT + i] = up_max(id, PT_POT + i);
+}
+
+static int up_planned(uint32_t id) {
+    if (g_up_lv > roster_level(id)) return 1;
+    for (int t = PT_POT; t < PT_COUNT; t++) if (g_up_plan[t]) return 1;
+    return 0;
+}
+
+static void up_apply(uint32_t id) {
+    int before = roster_level(id), after = before;
+    uint32_t need = up_exp_need(id, g_up_lv);
+    if (need && unitpts_spend(id, PT_EXP, need)) after = roster_add_exp(id, need);
+    for (int t = PT_DOOR; t < PT_COUNT; t++) if (g_up_plan[t]) unitpts_spend(id, t, g_up_plan[t]);   /* primero el tope */
+    for (int t = PT_POT; t < PT_DOOR; t++) if (g_up_plan[t]) unitpts_spend(id, t, g_up_plan[t]);
+    char msg[64];
+    if (after != before) snprintf(msg, sizeof(msg), "Lv %d -> %d", before, after);
+    else snprintf(msg, sizeof(msg), "Enhanced");
+    say(msg);
+    up_reset();
+    save_game();
+}
+
+/* copias de material que se pueden convertir (no en un grupo ni en expedición) */
+static int up_spare_mat(uint32_t id) {
+    return roster_owned(id) - (party_uses(id) ? 1 : 0) - expd_busy(id);
+}
+
+/* convert_material_units: role 9 (EXP) se convierten solas; 12 y 13 (pots / MAX STATS) cuando se pide */
+static int up_convert(int roles_pots) {
+    int n = 0;
+    for (int i = roster_own_count() - 1; i >= 0; i--) {
+        uint32_t id = roster_own_at(i);
+        int role = unitpts_material(id);
+        if (!role || (role == 9) == roles_pots) continue;
+        for (int k = up_spare_mat(id); k > 0; k--) {
+            unitpts_convert(id, role == 9 ? unitup_mix_exp(id, roster_owned(id) == 1 ? roster_exp(id) : 0) : 0);
+            un_consume(id);
+            n++;
+        }
+    }
+    return n;
+}
+
+static int up_count_mats(void) {
+    int n = 0;
+    for (int i = 0; i < roster_own_count(); i++) {
+        uint32_t id = roster_own_at(i);
+        int role = unitpts_material(id);
+        if (role == 12 || role == 13) n += up_spare_mat(id) > 0 ? up_spare_mat(id) : 0;
+    }
+    return n;
+}
+
+static void up_auto_convert(void) {
+    if (up_convert(0)) { roster_list_refresh(); say("EXP units turned into EXP points"); save_game(); }
+}
+
+static void draw_up_points(uint32_t id) {
+    const UnitGrowth *g = battledata_growth(id);
+    uint16_t pc[6], dc[6];
+    int caps = unitpts_caps(id, pc, dc);
+    const uint16_t *pots = unitpts_pots(id), *doors = unitpts_doors(id);
+    int y = HOME_TOP + 40;
+    static const char *SN[6] = {"HP", "MP", "ATK", "DEF", "MAG", "SPR"};
+    render_text_scaled(330, y, g_up_mode ? 0xff60c0ff : 0xff60ff80, g_up_mode ? "MAX STATS" : "Stat Boost", 0.85f);
+    render_textf(420, y, 0xffa0a0a0, "LB %u", (unsigned)unitpts_avail(id, PT_LB));
+    y += 13;
+    for (int r = 0; r < UP_ROWS; r++) {
+        int sel = g_up_edit && r == g_up_row, ty = y + r * 19;
+        if (sel) render_rect(327, ty - 2, 150, 18, 0x60603010);
+        if (r == 0) {
+            int lv = roster_level(id), to = g_up_lv > lv ? g_up_lv : lv;
+            render_textf(330, ty, 0xffffffff, "Lv %d", lv);
+            if (to > lv) render_textf(372, ty, 0xff80ff80, "-> %d", to);
+            render_textf(412, ty, 0xffc0c0c0, "/%d", g ? g->max_level : 0);
+            render_text_scaled(330, ty + 9, 0xffa0a0a0, (snprintf(g_un_buf, sizeof(g_un_buf), "EXP pts %u  need %u",
+                               (unsigned)unitpts_avail(id, PT_EXP), (unsigned)up_exp_need(id, to)), g_un_buf), 0.6f);
+            continue;
+        }
+        int i = r - 1, t = up_type(r);
+        uint32_t plan = g_up_plan[t];
+        if (g_up_mode) render_textf(330, ty, 0xffffffff, "%s %u/%u", SN[i], (unsigned)doors[i], (unsigned)dc[i]);
+        else render_textf(330, ty, 0xffffffff, "%s %u/%u", SN[i], (unsigned)pots[i], (unsigned)(pc[i] + doors[i] + g_up_plan[PT_DOOR + i]));
+        if (plan) render_textf(430, ty, 0xff80ff80, "+%u", (unsigned)plan);
+        render_text_scaled(330, ty + 9, 0xffa0a0a0, (snprintf(g_un_buf, sizeof(g_un_buf), "pts %u", (unsigned)unitpts_avail(id, t)), g_un_buf), 0.6f);
+    }
+    if (!caps) render_text_scaled(330, 190, 0xff6080ff, "No stat boosts for this unit", 0.7f);
+    if (!g_up_edit) {
+        int m = up_count_mats();
+        render_text_scaled(330, 216, 0xffa0a0a0, "X enhance this unit", 0.75f);
+        render_text_scaled(330, 226, m ? 0xffa0a0a0 : 0xff606060, (snprintf(g_un_buf, sizeof(g_un_buf), "[] convert materials (%d)", m), g_un_buf), 0.75f);
+    } else {
+        render_text_scaled(330, 216, 0xffa0a0a0, "<> amount  [] max  /\\ mode", 0.72f);
+        render_text_scaled(330, 226, 0xffa0a0a0, "SELECT bulk  X apply  O back", 0.72f);
+    }
+}
+
+static void draw_up_confirm(uint32_t id) {
+    render_rect(0, 0, SCREEN_W, SCREEN_H, 0x90000000);
+    ui_window(110, 90, 260, 90);
+    ui_named("window_caption", 118, 98, 244, 22);
+    if (g_un_confirm == 2) {
+        render_text(128, 104, 0xffffffff, "Convert materials?");
+        render_text_scaled(124, 128, 0xffc0c0c0, (snprintf(g_un_buf, sizeof(g_un_buf), "%d stat units become enhancement points.", up_count_mats()), g_un_buf), 0.72f);
+    } else {
+        render_text(128, 104, 0xffffffff, "Enhance this unit?");
+        const StatRecord *u = battledata_unit(id);
+        render_text_scaled(124, 128, 0xffc0c0c0, (snprintf(g_un_buf, sizeof(g_un_buf), "%.24s: the points will be used up.", u ? u->name : ""), g_un_buf), 0.72f);
+    }
+    ui_named("button_middle_long1", 130, 146, 96, 26);
+    render_text(150, 154, 0xffffffff, "O No");
+    ui_named("button_middle_long_red1", 254, 146, 96, 26);
+    render_text(274, 154, 0xffffffff, "X Yes");
+}
+
+/* devuelve 1 si se quedó con la entrada (editando o confirmando) */
+static int up_points_input(unsigned int pressed, uint32_t id) {
+    if (g_un_confirm) {
+        if (pressed & PSP_CTRL_CIRCLE) g_un_confirm = 0;
+        if (!(pressed & PSP_CTRL_CROSS)) return 1;
+        if (g_un_confirm == 2) {
+            int n = up_convert(1);
+            snprintf(g_un_buf, sizeof(g_un_buf), "%d unit%s converted", n, n == 1 ? "" : "s");
+            say(g_un_buf);
+            roster_list_refresh();
+            if (g_un_sel >= g_roster_count) g_un_sel = g_roster_count ? g_roster_count - 1 : 0;
+            save_game();
+        } else up_apply(id);
+        g_un_confirm = 0;
+        g_up_edit = 0;
+        return 1;
+    }
+    if (!g_up_edit) {
+        if (pressed & PSP_CTRL_CROSS) { up_reset(); g_up_edit = 1; g_up_row = 0; return 1; }
+        if (pressed & PSP_CTRL_SQUARE) { if (up_count_mats()) g_un_confirm = 2; else say("No stat material units"); return 1; }
+        return 0;
+    }
+    int t = up_type(g_up_row);
+    if (pressed & PSP_CTRL_UP) g_up_row = (g_up_row + UP_ROWS - 1) % UP_ROWS;
+    if (pressed & PSP_CTRL_DOWN) g_up_row = (g_up_row + 1) % UP_ROWS;
+    if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
+        int dir = (pressed & PSP_CTRL_RIGHT) ? 1 : -1;
+        if (g_up_row == 0) {
+            int lv = g_up_lv > roster_level(id) ? g_up_lv : roster_level(id), top = up_max_level(id);
+            lv += dir;
+            g_up_lv = lv < roster_level(id) ? roster_level(id) : lv > top ? top : lv;
+            if (dir > 0 && lv > top) say(top >= (battledata_growth(id) ? battledata_growth(id)->max_level : 0) ? "Max level" : "Not enough EXP points");
+        } else {
+            int step = unitpts_step(g_up_row - 1);
+            int64_t v = (int64_t)g_up_plan[t] + dir * step;
+            int64_t m = (int64_t)up_max(id, t);
+            if (v > m) { v = m; if (dir > 0 && !m) say(unitpts_avail(id, t) ? "Already at the cap" : "Not enough points"); }
+            g_up_plan[t] = v < 0 ? 0 : (uint32_t)v;
+            if (t >= PT_DOOR) up_fix(id);
+        }
+    }
+    if (pressed & PSP_CTRL_SQUARE) {
+        if (g_up_row == 0) g_up_lv = up_max_level(id);
+        else { g_up_plan[t] = up_max(id, t); if (t >= PT_DOOR) up_fix(id); }
+    }
+    if (pressed & PSP_CTRL_TRIANGLE) g_up_mode = !g_up_mode;
+    if (pressed & PSP_CTRL_SELECT) up_bulk(id);
+    if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_START)) { if (up_planned(id)) g_un_confirm = 1; else say("Nothing to enhance"); }
+    if (pressed & PSP_CTRL_CIRCLE) { up_reset(); g_up_edit = 0; }
+    return 1;
+}
+
 static void draw_units_up(void) {
     dim_background();
     draw_header();
     ui_window(0, HOME_TOP, 322, SCREEN_H - HOME_TOP);
-    for (int t = 0; t < UN_TABS; t++) {
-        float x = 5 + t * 52;
-        ui_named(t == g_un_tab ? "button_middle_long2" : "button_middle_long1", x, HOME_TOP + 4, 51, 20);
-        float k = render_text_width(UN_TAB[t]) > 46 ? 46.0f / render_text_width(UN_TAB[t]) : 1.0f;
-        render_text_scaled((int)(x + 25 - render_text_width(UN_TAB[t]) * k / 2), HOME_TOP + 9, t == g_un_tab ? 0xffffffff : 0xff909090, UN_TAB[t], k);
+    for (int o = 0; o < UN_TABS; o++) {
+        int t = UN_ORDER[o];
+        float x = 5 + o * 45;
+        ui_named(t == g_un_tab ? "button_middle_long2" : "button_middle_long1", x, HOME_TOP + 4, 44, 20);
+        float k = render_text_width(UN_TAB[t]) > 40 ? 40.0f / render_text_width(UN_TAB[t]) : 1.0f;
+        render_text_scaled((int)(x + 22 - render_text_width(UN_TAB[t]) * k / 2), HOME_TOP + 9, t == g_un_tab ? 0xffffffff : 0xff909090, UN_TAB[t], k);
     }
     if (g_un_tab == 5) {   /* Vision Cards */
         ui_window(324, HOME_TOP, SCREEN_W - 324, SCREEN_H - HOME_TOP);
@@ -9144,7 +9392,7 @@ static void draw_units_up(void) {
         int sel = i == g_un_sel, used = 0;
         for (int k = 0; k < g_un_nmat; k++) used += g_un_mat[k] == u->id;
         render_rect(x, y, 58, 48, sel ? 0xc0603010 : u->id == g_un_base ? 0xc0106030 : 0x90000000);
-        unit_icon(u->id, x + 1, y + 1, 0.95f, un_spare(u->id) + used > 0 || g_un_tab <= 2 ? 0xffffffff : 0xff606060);
+        unit_icon(u->id, x + 1, y + 1, 0.95f, un_spare(u->id) + used > 0 || g_un_tab <= 2 || g_un_tab == 6 ? 0xffffffff : 0xff606060);
         char lv[16];
         snprintf(lv, sizeof(lv), "Lv%d", roster_level(u->id));
         render_text_scaled((int)x + 2, (int)y + 38, 0xffffffff, lv, 0.8f);
@@ -9168,7 +9416,7 @@ static void draw_units_up(void) {
                  roster_owned(id));
     if (nvex_level(id)) render_textf(440, HOME_TOP + 6, 0xff60ff80, "EX%d", nvex_level(id));
     int y = HOME_TOP + 42;
-    {   /* confianza: TMR y STMR con su premio */
+    if (g_un_tab != 6) {   /* confianza: TMR y STMR con su premio */
         for (int c = 0; c < 2; c++) {
             const TrustDesc *t = trust_desc(id, c);
             if (!t || trust_moogle(id)) continue;
@@ -9178,7 +9426,8 @@ static void draw_units_up(void) {
         if (trust_moogle(id)) render_textf(330, 196, 0xffc0c0c0, "Trust moogle %s %d%%", trust_points(id, 1) ? "STMR" : "TMR",
                                             (trust_points(id, 0) + trust_points(id, 1)) / 10);
     }
-    if (g_un_tab == 0) {
+    if (g_un_tab == 6) draw_up_points(id);
+    else if (g_un_tab == 0) {
         if (!g_un_base) render_text(330, y, 0xffffffff, "X: choose the base unit");
         else {
             uint32_t gain = un_mix_gain(), cap = g ? battledata_exp_for(g->exp_pattern, g->max_level) : 0, e = roster_exp(id);
@@ -9250,8 +9499,9 @@ static void draw_units_up(void) {
         render_text_scaled(330, 236, un_spare(id) > 0 ? 0xffa0a0a0 : 0xff6080ff,
                            un_spare(id) > 0 ? "X sell one copy" : "No spare copy (in a party?)", 0.75f);
     }
-    render_text_scaled(330, 252, 0xffa0a0a0, "L/R tab  O back", 0.75f);
-    if (g_un_confirm) {
+    if (!(g_un_tab == 6 && g_up_edit)) render_text_scaled(330, 252, 0xffa0a0a0, "L/R tab  O back", 0.75f);
+    if (g_un_confirm && g_un_tab == 6) draw_up_confirm(id);
+    else if (g_un_confirm) {
         render_rect(0, 0, SCREEN_W, SCREEN_H, 0x90000000);
         ui_window(110, 90, 260, 90);
         ui_named("window_caption", 118, 98, 244, 22);
@@ -9282,13 +9532,14 @@ static void units_up_input(unsigned int pressed) {
     if (g_un_tab == 5) {   /* Vision Cards */
         if (vc_tab_input(pressed)) return;
         if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
-            g_un_tab = (g_un_tab + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : UN_TABS - 1)) % UN_TABS;
+            g_un_tab = un_tab_step(g_un_tab, (pressed & PSP_CTRL_RTRIGGER) ? 1 : -1);
             vc_tab_reset();
         }
         if (pressed & PSP_CTRL_CIRCLE) { vc_art_free(); go_home(); }
         return;
     }
     uint32_t id = un_cur();
+    if (g_un_tab == 6 && up_points_input(pressed, id)) return;
     if (g_un_confirm) {
         if (pressed & PSP_CTRL_CIRCLE) g_un_confirm = 0;
         if (!(pressed & PSP_CTRL_CROSS)) return;
@@ -9351,7 +9602,8 @@ static void units_up_input(unsigned int pressed) {
     if (g_un_sel >= g_un_top + UN_COLS * UN_ROWS) g_un_top = g_un_sel - g_un_sel % UN_COLS - UN_COLS * (UN_ROWS - 1);
     (void)before;
     if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
-        g_un_tab = (g_un_tab + ((pressed & PSP_CTRL_RTRIGGER) ? 1 : UN_TABS - 1)) % UN_TABS;
+        g_un_tab = un_tab_step(g_un_tab, (pressed & PSP_CTRL_RTRIGGER) ? 1 : -1);
+        up_reset();
         g_un_base = 0;
         g_un_nmat = 0;
         vc_tab_reset();
@@ -11612,6 +11864,7 @@ static void field_reward(uint32_t kind, uint32_t item, uint32_t count) {
     else if (kind == 20 || kind == 21 || kind == 22) inv_add(item, (int)count);
     else if (kind == 60) recipes_add(item);   /* libro de recetas */
     else if (kind == 27) vc_add(item, (int)count);   /* Vision Card (nivel 1) */
+    else if (kind == 28) unitpts_award(item, count);  /* puntos de mejora de una serie (series_point_award) */
 }
 
 /* misiones secundarias (quests.c): inventario, premios y avisos */
@@ -11959,6 +12212,14 @@ static const char *reward_label(int kind, uint32_t id, uint32_t count, char *buf
     case 10: { const StatRecord *u = battledata_unit(id); snprintf(buf, size, "%.24s x%u", u ? u->name : "Unit", (unsigned)count); return buf; }
     case 23: snprintf(buf, size, "%.24s x%u", keyitem_name(id), (unsigned)count); return buf;
     case 27: snprintf(buf, size, "%.24s x%u", vcard_name(vcard(id)), (unsigned)count); return buf;
+    case 28: {   /* puntos de serie: «HP Pts +30» */
+        uint32_t series, value;
+        int type;
+        if (!unitpts_award_info(id, &series, &type, &value)) return "(reward not available on PSP)";
+        const StatRecord *u = battledata_unit(series);
+        snprintf(buf, size, "%s%s%s Pts +%u", u ? u->name : "", u ? " " : "", unitpts_type_name(type), (unsigned)(value * count));
+        return buf;
+    }
     default: return "(reward not available on PSP)";
     }
 }
@@ -13009,6 +13270,8 @@ int main(int argc, char *argv[]) {
     MEMLOG("rank_load");
     join(path, sizeof(path), "unitup.dat");
     unitup_load(path);       /* fusión, despertar, convertir y vender unidades */
+    join(path, sizeof(path), "unitpts.dat");
+    unitpts_load(path);      /* puntos de mejora: Level Up, Stat Boost y MAX STATS */
     MEMLOG("unitup_load");
     join(path, sizeof(path), "keyitems.dat");
     keyitems_load(path);     /* objetos clave (tickets de invocación…) */
@@ -13069,6 +13332,15 @@ int main(int argc, char *argv[]) {
     MEMLOG("progress_load");
 #ifdef TEST_SPEED   /* prueba: la pelea empieza a esa velocidad (0..2) */
     g_battle_speed = TEST_SPEED;
+#endif
+#ifdef TEST_UNITPTS   /* prueba: 2 Cactuar (EXP), 3 unidades de pots y 1 de MAX STATS, y puntos de serie de Rain */
+    if (!roster_owned(900020101)) {
+        roster_own_add(900020101, 2);   /* Cactuar: se vuelve EXP sola al entrar a Enhance */
+        roster_own_add(900000301, 1);   /* +50 HP */
+        roster_own_add(900002301, 2);   /* +10 ATK */
+        roster_own_add(903001101, 1);   /* MAX STATS +10 HP */
+        unitpts_bank_add(unitpts_series(100000102), PT_POT + 2, 30);
+    }
 #endif
 #ifdef TEST_ITEMSET   /* prueba: Potion, Hi-Potion, Phoenix Down y Ether en la bolsa para llenar el Item Set */
     {

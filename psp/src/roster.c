@@ -2,6 +2,7 @@
 #include "vcards.h"
 #include "modes.h"
 #include "unitup.h"
+#include "unitpts.h"
 
 #include <string.h>
 
@@ -65,6 +66,7 @@ int roster_stats(uint32_t id, StatRecord *out) {
     {   /* EX de las NV: suma sus estadísticas (player_state.unit_ex_stats) */
         uint32_t add[6] = {0, 0, 0, 0, 0, 0};
         nvex_stats(id, add);
+        unitpts_stats(id, add);   /* pots de Stat Boost (player_state.owned_unit_stats: base + EX + pots) */
         for (int i = 0; i < 6; i++) stat[i] += add[i];
     }
     {   /* Vision Card: sus estadísticas van en la base (BattleCharacter::getAtk) y sus resistencias en las totales */

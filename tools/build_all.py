@@ -74,6 +74,7 @@ def stage_datos(repo, work, out):
     run(tool('build_quests.py'), m, o('quests.dat'))
     run(tool('build_morale.py'), m, o('morale.dat'))
     run(tool('build_unitup.py'), m, o('unitup.dat'))
+    run(tool('build_unitpts.py'), m, o('unitpts.dat'))
     run(tool('build_spchal.py'), m, o('spchal.dat'))
     run(tool('build_itemcaps.py'), m, o('itemcap.dat'))
     run(tool('build_itemset.py'), m, o('itemset.dat'))
@@ -435,7 +436,7 @@ def main():
     except (OSError, ValueError):
         hechas = set()
     # archivos que agregaron versiones nuevas del juego: si faltan, su etapa se vuelve a correr aunque esté hecha
-    nuevos = {'datos': ['itemset.dat', 'leader.dat']}
+    nuevos = {'datos': ['itemset.dat', 'leader.dat', 'unitpts.dat']}
     for name in etapas:
         if any(not os.path.exists(os.path.join(a.salida, f)) for f in nuevos.get(name, [])):
             hechas.discard(name)

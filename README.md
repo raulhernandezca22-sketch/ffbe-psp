@@ -22,7 +22,8 @@ PSP-2000 / 3000 / Go con firmware personalizado y para PPSSPP.
   (repite la vuelta anterior con sus tiempos) y tres velocidades (▶ / ▶▶ / ▶▶▶).
 - **Item Set**: los 10 huecos de objetos que se llevan a la pelea, con su tope por objeto (Potion 10, Hi-Potion
   7…), Restock y Reset (MENU → Items → Item Set).
-- **Unidades**: equipo, materia, mejorar, despertar, convertir, vender, confianza (TMR/STMR), Vision Cards.
+- **Unidades**: equipo, materia, mejorar con puntos (Level Up, Stat Boost / pots, MAX STATS y Bulk; las unidades
+  material se vuelven puntos), fusión, despertar, convertir, vender, confianza (TMR/STMR), Vision Cards.
 - **Grupos**: Party 1..10, líder con su Leader Skill, 30 huecos para guardar y cargar un grupo con su equipo y su
   esper (Load / Save), y la pantalla antes de salir con el grupo y los objetos del Item Set.
 - **Invocaciones** (estandartes del repo), tiendas, tiendas de intercambio, fabricación, expediciones, Vórtice
@@ -86,6 +87,7 @@ La guía completa, con PPSSPP, la PSP Go y qué hacer si algo falla, está en
 | Batalla | ↑↓ elegir unidad · ✕ atacar (o usar su habilidad lista) · ○ defender · △ habilidades (✕ usar ya, □ dejarla lista) · L objetos (los del Item Set) · □ Limit Burst · R cadena: todos los que faltan actúan escalonados, cada uno con su habilidad lista o atacando · ←→ objetivo · START REPEAT · SELECT AUTO · SELECT + R velocidad · SELECT + L (o L + SELECT) huir · SELECT + START terminar la vuelta |
 | Grupo (Parties) | ↑↓ puesto · ✕ cambiar unidad · □ quitar · △ líder · L / R Party 1..10 · SELECT Load / Save |
 | Antes de salir | ✕ salir · □ editar el grupo · △ Manage Items (Item Set) · L / R Party 1..10 · SELECT Load / Save · ○ volver |
+| Enhance (mejorar) | L / R pestaña · cruceta: unidad · ✕ mejorarla · □ convertir materiales en puntos · editando: ↑↓ fila · ←→ menos / más (un nivel; 100 HP, 20 MP, 10 el resto) · □ al máximo · △ Stat Boost / MAX STATS · SELECT Bulk (todo al máximo) · ✕ o START aplicar · ○ salir |
 | Item Set | Cruceta: hueco · ✕ elegir objeto y cantidad (←→ de 1 en 1, ↑↓ de 10 en 10) · □ quitar · △ Restock · START Reset |
 | Mapas | Cruceta o stick: caminar · ✕ hablar / revisar · en exploraciones L + R + START: rendirse |
 | Escenas | ✕ siguiente mensaje · START saltar la escena (si *Skip* está en ON) |

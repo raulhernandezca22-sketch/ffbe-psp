@@ -57,7 +57,7 @@ Release o compilado) dentro de `FFBEBATTLE`; cómo pasarla a la PSP o a PPSSPP e
 |---|---|---|
 | indice | lee el directorio de los 23 paquetes del repo | ✅ |
 | mst | baja `static/mst_decoded` y `static/text_decoded` | ✅ |
-| datos | rank, recipes, quests, morale, unitup, spchal, itemcap, itemset, leader, login, expedition, vcards, exchange, gates, modes, challenges, gacha (+ box, select, gachafx), tfa, library (+ library/ con los fondos de la galería) | ✅ (comprobado: salen byte a byte iguales a los probados) |
+| datos | rank, recipes, quests, morale, unitup, unitpts, spchal, itemcap, itemset, leader, login, expedition, vcards, exchange, gates, modes, challenges, gacha (+ box, select, gachafx), tfa, library (+ library/ con los fondos de la galería) | ✅ (comprobado: salen byte a byte iguales a los probados) |
 | batalla | battle.dat, passives.dat, items.dat, ai.dat, fields.dat, bgids.dat, music.dat, missions.dat, scripts.dat, espers (espers.dat, espers.pak comprimido y miniaturas; iguales a los probados) | ✅ (comprobado: iguales a los probados; missions.dat solo cambia en los nombres de reserva, ahora en inglés). Necesita antes los monstruos convertidos en `FFBEBATTLE/monsters` |
 | sprites | unidades (`units_lo`), monstruos (+ los de eventos de Global del volcado público DaddyRaegen/ffbe_asset_dump, con `git`), fondos (`bgs`), Vision Cards (`vcards`), ya comprimidos | ✅ (27 nov 2026; baja ~2.5 GB de .cpk) |
 | mapas | pueblos (con sus eventos), personajes de campo, exploraciones, escenas, mapas del mundo, estandartes del Vórtice, mapas de World of Visions, efectos de mapa, todo comprimido (`tools/build_mapas.py`, reanudable con `--desde`) | ✅ (27 nov 2026; baja ~4 GB) |

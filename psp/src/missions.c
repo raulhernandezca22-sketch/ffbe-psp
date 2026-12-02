@@ -22,6 +22,7 @@
 #include "exchange.h"
 #include "itemset.h"
 #include "partydeck.h"
+#include "unitpts.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -274,6 +275,7 @@ void progress_load(const char *path) {
             library_read(f);                /* 'LIB1': lo registrado en la Library */
             if (!itemset_read(f)) itemset_autofill();   /* 'IST1': Item Set (partidas de antes: se llena solo) */
             deck_read(f);                   /* 'DCK1' + 'PRG1': Party 1..10 y los huecos de Load / Save */
+            unitpts_read(f);                /* 'UPT1': puntos de mejora y lo puesto en cada unidad */
         } else { itemset_autofill(); deck_init_from_party(); }
         itemset_sanitize();
     }
@@ -359,6 +361,7 @@ static void progress_write(FILE *f) {
     library_write(f);
     itemset_write(f);
     deck_write(f);
+    unitpts_write(f);
 }
 
 int progress_cleared(uint32_t i) { return g_cleared && i < g_ms.mission_count && (g_cleared[i >> 3] >> (i & 7) & 1); }
